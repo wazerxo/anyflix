@@ -109,22 +109,81 @@ function row(title, list, wide = false) {
     <div class="track">${list.map(it => card(it, wide)).join('')}</div></section>`;
 }
 
-function hero(pool) {
+// ---------- rotating hero banner ----------
+const HERO_COUNT = 7, HERO_MS = 9000;
+const heroOrder = {};   // per tab: shuffled item ids, kept for the whole session
+const heroIdx = {};     // per tab: current slide
+let heroTimer = null, heroPaused = false;
+
+function heroPicks(pool) {
   const withArt = pool.filter(i => i.meta?.backdrop);
   const unwatched = withArt.filter(i => !isWatched(i));
-  const pickFrom = unwatched.length ? unwatched : withArt.length ? withArt : pool;
-  if (!pickFrom.length) return '';
-  // Same featured title for a few hours, different per tab.
-  const seed = Math.floor(Date.now() / 36e5 / 3) + tab.length;
-  const f = pickFrom[seed % pickFrom.length];
-  const m = f.meta || {};
-  const r = resumeInfo(f);
-  return `<div class="hero" style="background-image:url('${img(m.backdrop)}');${m.backdrop ? '' : 'background:' + gradient(T(f))}">
-    <div class="in"><h1>${esc(T(f))}</h1>
-      <div class="meta">${m.rating ? `<span class="match">★ ${m.rating}</span>` : ''}<span>${Y(f)}</span>${m.certification ? `<span class="badge">${esc(m.certification)}</span>` : ''}${quality(f).map(q => `<span class="badge">${q}</span>`).join('')}<span>${esc((m.genres || []).slice(0, 3).join(' · '))}</span></div>
-      <p>${esc(m.overview || '')}</p>
-      <div class="btns"><button class="btn play" data-play="${f.id}">${ICON.play} ${r.t > 30 ? 'Resume' : 'Play'}</button><button class="btn grey" data-open="${f.id}">${ICON.info} More Info</button></div>
-    </div></div>`;
+  const from = unwatched.length >= 3 ? unwatched : withArt.length ? withArt : pool.slice(0, 1);
+  const ids = new Set(from.map(i => i.id));
+  // Shuffle once per tab per session; drop titles that are no longer eligible, add new ones.
+  let order = (heroOrder[tab] || []).filter(id => ids.has(id));
+  const fresh = from.filter(i => !order.includes(i.id)).map(i => i.id).sort(() => Math.random() - 0.5);
+  order = [...order, ...fresh];
+  heroOrder[tab] = order;
+  return order.slice(0, HERO_COUNT).map(byId);
+}
+
+function hero(pool) {
+  const picks = heroPicks(pool);
+  if (!picks.length) return '';
+  const cur = (heroIdx[tab] || 0) % picks.length;
+  const slides = picks.map((f, i) => {
+    const m = f.meta || {};
+    const r = resumeInfo(f);
+    return `<div class="slide ${i === cur ? 'on' : ''}">
+      <div class="bg" style="${m.backdrop ? `background-image:url('${img(m.backdrop)}')` : 'background:' + gradient(T(f))}"></div>
+      <div class="in"><h1>${esc(T(f))}</h1>
+        <div class="meta">${m.rating ? `<span class="match">★ ${m.rating}</span>` : ''}<span>${Y(f)}</span>${m.certification ? `<span class="badge">${esc(m.certification)}</span>` : ''}${quality(f).map(q => `<span class="badge">${q}</span>`).join('')}<span>${esc((m.genres || []).slice(0, 3).join(' · '))}</span></div>
+        <p>${esc(m.overview || '')}</p>
+        <div class="btns"><button class="btn play" data-play="${f.id}">${ICON.play} ${r.t > 30 ? 'Resume' : 'Play'}</button><button class="btn grey" data-open="${f.id}">${ICON.info} More Info</button></div>
+      </div></div>`;
+  }).join('');
+  const dots = picks.length > 1 ? `<div class="dots">${picks.map((_, i) => `<button data-hero="${i}" class="${i === cur ? 'on' : ''}" title="${esc(T(picks[i]))}"><i></i></button>`).join('')}</div>` : '';
+  return `<div class="hero" id="hero">${slides}${dots}</div>`;
+}
+
+function showHero(i) {
+  const h = $('#hero');
+  if (!h) return;
+  const slides = h.querySelectorAll('.slide');
+  i = (i + slides.length) % slides.length;
+  heroIdx[tab] = i;
+  slides.forEach((s, k) => s.classList.toggle('on', k === i));
+  h.querySelectorAll('.dots button').forEach((d, k) => {
+    d.classList.toggle('on', k === i);
+    // restart the dot's progress fill
+    const bar = d.querySelector('i'); bar.style.animation = 'none'; void bar.offsetWidth; bar.style.animation = '';
+  });
+  startHeroTimer();
+}
+
+function startHeroTimer() {
+  clearInterval(heroTimer);
+  const h = $('#hero');
+  if (!h || h.querySelectorAll('.slide').length < 2) return;
+  h.style.setProperty('--hero-ms', HERO_MS + 'ms');
+  heroTimer = setInterval(() => {
+    // Hold still while you're reading it, a popup is open, a movie is playing, or the app is in the background.
+    if (heroPaused || document.hidden || window.scrollY > window.innerHeight * 0.6
+      || $('#modal').classList.contains('open') || $('#smodal').classList.contains('open') || $('#player').classList.contains('open')) return;
+    showHero((heroIdx[tab] || 0) + 1);
+  }, HERO_MS);
+}
+
+function setupHero() {
+  const h = $('#hero');
+  if (!h) { clearInterval(heroTimer); return; }
+  h.querySelectorAll('.in').forEach(el => {
+    el.addEventListener('mouseenter', () => { heroPaused = true; h.classList.add('paused'); });
+    el.addEventListener('mouseleave', () => { heroPaused = false; h.classList.remove('paused'); showHero(heroIdx[tab] || 0); });
+  });
+  heroPaused = false;
+  startHeroTimer();
 }
 
 function genreRows(pool, max = 6) {
@@ -191,6 +250,7 @@ function render() {
   if (tab !== 'home') h += row('All ' + ({ movie: 'Movies', series: 'Series', anime: 'Anime' }[tab]), pool);
   h += '</div>';
   app.innerHTML = h;
+  setupHero();
 }
 
 // ---------- My List (Letterboxd-style: any movie or show, owned or not) ----------
@@ -849,6 +909,7 @@ document.addEventListener('click', async e => {
   if (scrollBtn) { const tr = scrollBtn.parentElement.querySelector('.track'); tr.scrollBy({ left: +scrollBtn.dataset.scroll * tr.clientWidth * 0.85 }); return; }
   const pl = t.closest('[data-play]'); if (pl) { play(pl.dataset.play); return; }
   const pe = t.closest('#box [data-playep]'); if (pe) { play(pe.dataset.playep, pe.dataset.ep); return; }
+  const hd = t.closest('[data-hero]'); if (hd) { showHero(+hd.dataset.hero); return; }
   const lv = t.closest('[data-lv]');
   if (lv) { listView = lv.dataset.lv; query = ''; $('#q').value = ''; render(); return; }
   const busy = async (el, fn) => { el.disabled = true; try { await fn(); } catch (err) { toast(esc(err.message), null, 5000); } el.disabled = false; };
