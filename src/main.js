@@ -1,0 +1,322 @@
+const { app, BrowserWindow, ipcMain, protocol, dialog, shell } = require('electron');
+const fs = require('fs');
+const path = require('path');
+const { Readable } = require('stream');
+const { spawn, execFile } = require('child_process');
+
+const scanner = require('./scanner');
+const subtitles = require('./subtitles');
+const { makeClient } = require('./tmdb');
+
+// ffmpeg-static points inside app.asar when packaged; the binary lives in app.asar.unpacked.
+const FFMPEG = require('ffmpeg-static').replace('app.asar', 'app.asar.unpacked');
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'media', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, bypassCSP: true } },
+]);
+
+// ---------- storage ----------
+// The app used to be called MyFlix: move its saved data (API key, history, My List) over once.
+const OLD_DATA = path.join(app.getPath('appData'), 'MyFlix');
+const NEW_DATA = path.join(app.getPath('appData'), 'AnyFlix');
+if (!fs.existsSync(NEW_DATA) && fs.existsSync(OLD_DATA)) {
+  try { fs.cpSync(OLD_DATA, NEW_DATA, { recursive: true }); } catch (e) { console.error('Data migration failed', e); }
+}
+app.setPath('userData', NEW_DATA);
+const DATA = app.getPath('userData');
+const IMG_DIR = path.join(DATA, 'images');
+fs.mkdirSync(IMG_DIR, { recursive: true });
+
+function load(name, fallback) {
+  try { return JSON.parse(fs.readFileSync(path.join(DATA, name), 'utf8')); } catch { return fallback; }
+}
+const saveTimers = {};
+function save(name, obj, now = false) {
+  const write = () => {
+    const f = path.join(DATA, name);
+    fs.writeFileSync(f + '.tmp', JSON.stringify(obj));
+    fs.renameSync(f + '.tmp', f);
+  };
+  clearTimeout(saveTimers[name]);
+  if (now) write(); else saveTimers[name] = setTimeout(write, 400);
+}
+
+let settings = load('settings.json', { apiKey: '', folders: [{ path: 'E:\\movies', type: 'auto' }] });
+let library = load('library.json', []);
+let meta = load('meta.json', {});
+let overrides = load('overrides.json', {});
+let state = load('state.json', { progress: {}, list: [], watched: {}, subPref: {}, extraSubs: {}, volume: 1 });
+for (const k of ['progress', 'watched', 'subPref', 'extraSubs']) state[k] ||= {};
+state.list ||= [];
+
+let videos = new Map(); // videoId -> { file, item, sharedFolder }
+function indexVideos() {
+  videos = new Map();
+  for (const it of library) {
+    if (it.kind === 'movie') videos.set(it.id, { file: it.file, item: it, sharedFolder: it.sharedFolder });
+    else for (const e of it.episodes) videos.set(e.id, { file: e.file, item: it, sharedFolder: true });
+  }
+}
+indexVideos();
+
+function category(it) {
+  if (it.folderType === 'anime') return 'anime';
+  if (it.folderType === 'movie' || it.folderType === 'series') return it.folderType;
+  return meta[it.id]?.isAnime ? 'anime' : it.kind;
+}
+
+function publicLibrary() {
+  return library.map(it => ({
+    ...it,
+    category: category(it),
+    meta: meta[it.id] && !meta[it.id].notFound ? meta[it.id] : null,
+  }));
+}
+
+// ---------- window ----------
+let win;
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1400, height: 860, minWidth: 900, minHeight: 600,
+    backgroundColor: '#0b0b0d',
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#00000000', symbolColor: '#ffffff', height: 40 },
+    autoHideMenuBar: true,
+    title: 'AnyFlix',
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: false },
+  });
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  win.on('enter-full-screen', () => win.webContents.send('fullscreen', true));
+  win.on('leave-full-screen', () => win.webContents.send('fullscreen', false));
+}
+
+// ---------- media protocol ----------
+const MIME = { '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mkv': 'video/x-matroska', '.webm': 'video/webm', '.mov': 'video/quicktime', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png' };
+
+function serveFile(file, req) {
+  const size = fs.statSync(file).size;
+  const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
+  const range = req.headers.get('range');
+  if (range) {
+    const m = range.match(/bytes=(\d*)-(\d*)/);
+    let start = m[1] ? +m[1] : 0;
+    let end = m[2] ? +m[2] : size - 1;
+    if (!m[1] && m[2]) { start = size - +m[2]; end = size - 1; }
+    end = Math.min(end, size - 1);
+    if (start >= size) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
+    return new Response(Readable.toWeb(fs.createReadStream(file, { start, end })), {
+      status: 206,
+      headers: { 'Content-Type': type, 'Content-Length': String(end - start + 1), 'Content-Range': `bytes ${start}-${end}/${size}`, 'Accept-Ranges': 'bytes' },
+    });
+  }
+  return new Response(Readable.toWeb(fs.createReadStream(file)), {
+    status: 200, headers: { 'Content-Type': type, 'Content-Length': String(size), 'Accept-Ranges': 'bytes' },
+  });
+}
+
+// Pick the fastest H.264 encoder this PC has, for files the built-in player can't decode.
+let encoder = null;
+function detectEncoder() {
+  const tryEnc = args => new Promise(res => execFile(FFMPEG, ['-hide_banner', '-f', 'lavfi', '-i', 'color=black:s=256x256:d=0.2', ...args, '-f', 'null', '-'], { timeout: 15000 }, err => res(!err)));
+  return (async () => {
+    if (await tryEnc(['-c:v', 'h264_nvenc'])) return ['-c:v', 'h264_nvenc', '-preset', 'p4', '-rc', 'vbr', '-cq', '23', '-b:v', '0'];
+    if (await tryEnc(['-c:v', 'h264_qsv'])) return ['-c:v', 'h264_qsv', '-preset', 'faster', '-global_quality', '23'];
+    return ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22'];
+  })();
+}
+
+let transcodeProc = null;
+function stopTranscode() { if (transcodeProc) { try { transcodeProc.kill('SIGKILL'); } catch {} transcodeProc = null; } }
+
+async function serveTranscode(file, start, audio) {
+  stopTranscode();
+  encoder ||= await detectEncoder();
+  const args = [
+    '-hide_banner', '-loglevel', 'error', '-hwaccel', 'auto',
+    '-ss', String(start), '-i', file,
+    '-map', '0:v:0', '-map', `0:a:${audio}?`, '-sn',
+    '-vf', "scale=-2:'min(1080,ih)',format=yuv420p",
+    ...encoder,
+    '-c:a', 'aac', '-ac', '2', '-b:a', '192k',
+    '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', 'pipe:1',
+  ];
+  const p = spawn(FFMPEG, args, { windowsHide: true });
+  transcodeProc = p;
+  p.stderr.on('data', d => console.error('[ffmpeg]', d.toString().trim()));
+  p.on('close', () => { if (transcodeProc === p) transcodeProc = null; });
+  return new Response(Readable.toWeb(p.stdout), { status: 200, headers: { 'Content-Type': 'video/mp4' } });
+}
+
+function registerProtocol() {
+  protocol.handle('media', async req => {
+    try {
+      const u = new URL(req.url);
+      const [, id] = u.pathname.split('/');
+      if (u.host === 'img') {
+        const f = path.join(IMG_DIR, path.basename(decodeURIComponent(id)));
+        return fs.existsSync(f) ? serveFile(f, req) : new Response(null, { status: 404 });
+      }
+      const v = videos.get(id);
+      if (!v) return new Response(null, { status: 404 });
+      if (u.host === 'video') return serveFile(v.file, req);
+      if (u.host === 'transcode') return serveTranscode(v.file, +u.searchParams.get('start') || 0, +u.searchParams.get('audio') || 0);
+      return new Response(null, { status: 404 });
+    } catch (e) {
+      console.error(e);
+      return new Response(String(e), { status: 500 });
+    }
+  });
+}
+
+// Duration + audio tracks, read from ffmpeg's banner (no ffprobe needed).
+function probe(file) {
+  return new Promise(res => {
+    execFile(FFMPEG, ['-hide_banner', '-i', file], { timeout: 20000, maxBuffer: 4 << 20 }, (_e, _o, err) => {
+      const d = err.match(/Duration: (\d+):(\d+):([\d.]+)/);
+      const duration = d ? (+d[1]) * 3600 + (+d[2]) * 60 + parseFloat(d[3]) : 0;
+      const audio = [];
+      for (const m of err.matchAll(/Stream #0:\d+(?:\[[^\]]*\])?(?:\((\w+)\))?: Audio: ([^\n]+)/g)) audio.push({ lang: m[1] || null, desc: m[2].split(',').slice(0, 3).join(',').trim() });
+      const video = (err.match(/Stream #0:\d+[^\n]*Video: ([^\n]+)/) || [])[1] || '';
+      res({ duration, audio, video });
+    });
+  });
+}
+
+// ---------- scanning + metadata ----------
+let scanning = false;
+async function runScan({ refetch = false } = {}) {
+  if (scanning) return publicLibrary();
+  scanning = true;
+  const send = p => win?.webContents.send('scan:progress', p);
+  try {
+    send({ phase: 'files' });
+    library = scanner.scan(settings.folders);
+    indexVideos();
+    save('library.json', library, true);
+    if (!settings.apiKey) return publicLibrary();
+
+    const client = makeClient(settings.apiKey, IMG_DIR);
+    const todo = library.filter(it => {
+      const m = meta[it.id];
+      if (refetch || !m) return true;
+      if (overrides[it.id] && m.tmdbId !== overrides[it.id]) return true;
+      if (it.kind === 'series') { // new seasons added since last fetch
+        const seasons = new Set(it.episodes.map(e => e.season));
+        return [...seasons].some(s => !m.seasons?.[s]);
+      }
+      return false;
+    });
+    let done = 0;
+    const queue = [...todo];
+    const worker = async () => {
+      while (queue.length) {
+        const it = queue.shift();
+        try { meta[it.id] = await client.details(it, overrides[it.id]); }
+        catch (e) {
+          if (/401/.test(e.message)) { queue.length = 0; send({ phase: 'error', message: e.message }); return; }
+          console.error(it.title, e.message);
+        }
+        done++;
+        send({ phase: 'meta', done, total: todo.length, title: it.title });
+        save('meta.json', meta);
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    save('meta.json', meta, true);
+    return publicLibrary();
+  } finally {
+    scanning = false;
+    send({ phase: 'done' });
+  }
+}
+
+// ---------- IPC ----------
+function subsFor(videoId) {
+  const v = videos.get(videoId);
+  if (!v) return [];
+  const found = subtitles.findSubtitles(v.file, { sharedFolder: v.sharedFolder });
+  for (const f of state.extraSubs[videoId] || []) {
+    if (fs.existsSync(f) && !found.some(s => s.file === f)) found.push({ kind: 'file', file: f, name: path.basename(f), label: (subtitles.guessLang(path.basename(f)) || path.basename(f).replace(/\.(srt|vtt)$/i, '')) + ' (added)' });
+  }
+  return found;
+}
+
+function setupIpc() {
+  ipcMain.handle('init', () => ({ settings, library: publicLibrary(), state, needsScan: !library.length }));
+  ipcMain.handle('scan', (_e, opts) => runScan(opts));
+  ipcMain.handle('settings:save', async (_e, s) => {
+    const keyChanged = s.apiKey !== settings.apiKey;
+    settings = { ...settings, ...s };
+    save('settings.json', settings, true);
+    if (keyChanged && settings.apiKey) {
+      try { await makeClient(settings.apiKey, IMG_DIR).test(); }
+      catch (e) { return { ok: false, error: e.message }; }
+    }
+    return { ok: true, settings };
+  });
+  ipcMain.handle('pickFolder', async () => {
+    const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
+    return r.canceled ? null : r.filePaths[0];
+  });
+
+  ipcMain.handle('subs:list', (_e, videoId) => subsFor(videoId).map((s, i) => ({ idx: i, label: s.label, lang: s.lang })));
+  ipcMain.handle('subs:load', (_e, videoId, idx) => {
+    const s = subsFor(videoId)[idx];
+    return s ? subtitles.load(s) : [];
+  });
+  ipcMain.handle('subs:add', async (_e, videoId) => {
+    const v = videos.get(videoId);
+    const r = await dialog.showOpenDialog(win, { defaultPath: v ? path.dirname(v.file) : undefined, filters: [{ name: 'Subtitles', extensions: ['srt', 'vtt'] }], properties: ['openFile'] });
+    if (r.canceled) return null;
+    (state.extraSubs[videoId] ||= []).push(r.filePaths[0]);
+    save('state.json', state);
+    const list = subsFor(videoId);
+    return { list: list.map((s, i) => ({ idx: i, label: s.label, lang: s.lang })), idx: list.findIndex(s => s.file === r.filePaths[0]) };
+  });
+
+  ipcMain.handle('probe', (_e, videoId) => { const v = videos.get(videoId); return v ? probe(v.file) : null; });
+  ipcMain.handle('transcode:stop', () => stopTranscode());
+
+  ipcMain.handle('progress:save', (_e, videoId, t, d) => {
+    state.progress[videoId] = { t, d, at: Date.now() };
+    if (d && t / d > 0.92) { state.watched[videoId] = Date.now(); state.progress[videoId].t = 0; }
+    save('state.json', state);
+    return state.progress[videoId];
+  });
+  ipcMain.handle('watched:set', (_e, videoIds, on) => {
+    for (const id of videoIds) {
+      if (on) { state.watched[id] = Date.now(); delete state.progress[id]; }
+      else { delete state.watched[id]; delete state.progress[id]; }
+    }
+    save('state.json', state);
+    return state;
+  });
+  ipcMain.handle('list:toggle', (_e, itemId) => {
+    const i = state.list.indexOf(itemId);
+    if (i >= 0) state.list.splice(i, 1); else state.list.unshift(itemId);
+    save('state.json', state);
+    return state.list;
+  });
+  ipcMain.handle('pref:set', (_e, key, value) => { state[key] = value; save('state.json', state); });
+  ipcMain.handle('subPref:set', (_e, itemId, label) => { state.subPref[itemId] = label; save('state.json', state); });
+
+  ipcMain.handle('tmdb:search', (_e, kind, query) => makeClient(settings.apiKey, IMG_DIR).search(kind, query));
+  ipcMain.handle('tmdb:apply', async (_e, itemId, tmdbId) => {
+    const it = library.find(x => x.id === itemId);
+    if (!it) return null;
+    overrides[itemId] = tmdbId;
+    save('overrides.json', overrides, true);
+    meta[itemId] = await makeClient(settings.apiKey, IMG_DIR).details(it, tmdbId);
+    save('meta.json', meta, true);
+    return publicLibrary();
+  });
+  ipcMain.handle('showInFolder', (_e, videoId) => { const v = videos.get(videoId); if (v) shell.showItemInFolder(v.file); });
+  ipcMain.handle('fullscreen', (_e, on) => win.setFullScreen(on));
+}
+
+app.whenReady().then(() => {
+  registerProtocol();
+  setupIpc();
+  createWindow();
+});
+app.on('window-all-closed', () => { stopTranscode(); app.quit(); });

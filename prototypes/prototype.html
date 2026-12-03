@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MyFlix prototype</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#0b0b0d;--panel:#16161a;--text:#f2f2f2;--muted:#9a9aa3;--accent:#e50914;--radius:6px;--nav:rgba(11,11,13,.85)}
+body.b{--bg:#0d0b14;--panel:#1a1626;--accent:#8b5cf6;--radius:16px;--nav:rgba(13,11,20,.6)}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--text);font-family:Segoe UI,system-ui,sans-serif;min-height:100vh;overflow-x:hidden}
+nav{position:fixed;top:0;left:0;right:0;z-index:20;display:flex;align-items:center;gap:28px;padding:14px 4vw;background:linear-gradient(var(--nav),transparent);backdrop-filter:blur(6px)}
+.logo{font-weight:900;font-size:26px;color:var(--accent);letter-spacing:1px}
+nav a{color:#ddd;text-decoration:none;font-size:15px;cursor:pointer;padding:4px 0;border-bottom:2px solid transparent}
+nav a.on,nav a:hover{color:#fff;border-color:var(--accent)}
+.sp{flex:1}
+.search{background:#0006;border:1px solid #fff3;color:#fff;padding:7px 12px;border-radius:99px;width:180px}
+.theme{background:none;border:1px solid #fff4;color:#fff;border-radius:99px;padding:6px 12px;cursor:pointer}
+.hero{height:78vh;min-height:460px;position:relative;display:flex;align-items:flex-end;padding:0 4vw 90px}
+.hero::after{content:"";position:absolute;inset:0;background:linear-gradient(0deg,var(--bg) 4%,transparent 55%),linear-gradient(90deg,var(--bg) 0%,transparent 60%)}
+.hero .in{position:relative;z-index:2;max-width:560px}
+.hero h1{font-size:clamp(34px,5vw,64px);font-weight:900;line-height:1}
+.meta{margin:14px 0;color:var(--muted);font-size:14px;display:flex;gap:12px;align-items:center}
+.meta b{color:#46d369}
+.hero p{line-height:1.5;color:#ddd;font-size:16px}
+.btns{display:flex;gap:12px;margin-top:20px}
+.btn{border:0;padding:11px 26px;font-size:16px;font-weight:700;border-radius:var(--radius);cursor:pointer}
+.play{background:#fff;color:#000}.info{background:#6d6d7399;color:#fff}
+.btn:hover{opacity:.85}
+section.row{padding:0 4vw;margin:-40px 0 34px;position:relative;z-index:3}
+section.row h2{font-size:20px;margin-bottom:10px}
+.track{display:flex;gap:10px;overflow-x:auto;padding:8px 0 20px;scrollbar-width:none}
+.card{flex:0 0 160px;aspect-ratio:2/3;border-radius:var(--radius);position:relative;cursor:pointer;overflow:hidden;transition:transform .2s;display:flex;align-items:flex-end;padding:10px;font-weight:700;font-size:14px;line-height:1.15;box-shadow:0 4px 14px #0008}
+.card:hover{transform:scale(1.07);z-index:5}
+.card small{display:block;font-weight:400;opacity:.8;font-size:11px;margin-top:3px}
+.card .bar{position:absolute;left:0;right:0;bottom:0;height:4px;background:#0008}
+.card .bar i{display:block;height:100%;background:var(--accent)}
+.card .tick{position:absolute;top:8px;right:8px;background:#000a;border-radius:99px;font-size:11px;padding:2px 7px}
+.wide .card{flex-basis:260px;aspect-ratio:16/9}
+.modal{position:fixed;inset:0;background:#000b;z-index:50;display:none;align-items:center;justify-content:center;padding:20px}
+.modal.open{display:flex}
+.box{background:var(--panel);width:min(860px,100%);max-height:92vh;overflow:auto;border-radius:calc(var(--radius) + 4px)}
+.box .top{height:300px;position:relative;display:flex;align-items:flex-end;padding:24px}
+.box .top::after{content:"";position:absolute;inset:0;background:linear-gradient(0deg,var(--panel),transparent 70%)}
+.box .top>*{position:relative;z-index:2}
+.box h1{font-size:38px;font-weight:900}
+.x{position:absolute;top:14px;right:14px;z-index:3;background:#000a;border:0;color:#fff;width:36px;height:36px;border-radius:50%;font-size:18px;cursor:pointer}
+.body{padding:8px 24px 28px;display:grid;grid-template-columns:2fr 1fr;gap:26px}
+.body p{line-height:1.55;color:#ddd}
+.side{font-size:13px;color:var(--muted);line-height:1.9}
+.side span{color:#ddd}
+.sub{margin-top:18px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+select{background:#0008;color:#fff;border:1px solid #fff4;padding:9px 12px;border-radius:var(--radius);font-size:14px}
+.eps{grid-column:1/-1}
+.ep{display:flex;gap:14px;align-items:center;padding:12px;border-radius:var(--radius);cursor:pointer}
+.ep:hover{background:#fff1}.ep .n{font-size:20px;color:var(--muted);width:26px}
+.ep .t{width:110px;aspect-ratio:16/9;border-radius:4px}
+.player{position:fixed;inset:0;background:#000;z-index:100;display:none;flex-direction:column;justify-content:flex-end}
+.player.open{display:flex}
+.screen{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#333;font-size:22px}
+.subtitle{position:absolute;bottom:130px;left:0;right:0;text-align:center;font-size:26px;text-shadow:0 2px 4px #000,0 0 6px #000;padding:0 10%}
+.ctrl{position:relative;z-index:2;padding:20px 4vw 26px;background:linear-gradient(transparent,#000d);display:flex;flex-direction:column;gap:12px}
+.seek{height:5px;background:#fff3;border-radius:9px}.seek i{display:block;width:35%;height:100%;background:var(--accent);border-radius:9px}
+.row2{display:flex;gap:18px;align-items:center}
+.row2 button{background:none;border:0;color:#fff;font-size:15px;cursor:pointer}
+.menu{position:absolute;right:4vw;bottom:90px;background:#141414f2;border-radius:var(--radius);padding:10px;display:none;min-width:220px;z-index:5}
+.menu.open{display:block}
+.menu h4{font-size:13px;color:var(--muted);padding:6px 10px}
+.menu div.o{padding:8px 10px;cursor:pointer;border-radius:4px;font-size:14px}
+.menu div.o:hover{background:#fff2}.menu div.o.on::before{content:"✓ ";color:var(--accent)}
+.back{position:absolute;top:18px;left:4vw;z-index:5;background:#0008;border:0;color:#fff;padding:8px 16px;border-radius:99px;cursor:pointer}
+.empty{padding:120px 4vw;color:var(--muted)}
+.note{position:fixed;bottom:12px;left:12px;background:#000c;color:#bbb;font-size:12px;padding:8px 12px;border-radius:8px;z-index:30;max-width:340px}
+</style>
+</head>
+<body>
+<nav>
+  <div class="logo">MYFLIX</div>
+  <a data-tab="home" class="on">Home</a><a data-tab="movie">Movies</a><a data-tab="series">Series</a><a data-tab="anime">Anime</a><a data-tab="list">My List</a>
+  <div class="sp"></div>
+  <input class="search" id="q" placeholder="Search…">
+  <button class="theme" id="theme">Style: A</button>
+</nav>
+<div id="app"></div>
+
+<div class="modal" id="modal"><div class="box" id="box"></div></div>
+
+<div class="player" id="player">
+  <button class="back" id="pback">← Back</button>
+  <div class="screen" id="pscreen">▶ video plays here</div>
+  <div class="subtitle" id="psub"></div>
+  <div class="menu" id="pmenu"></div>
+  <div class="ctrl">
+    <div class="seek"><i></i></div>
+    <div class="row2"><button>⏯</button><button>⏪ 10</button><button>10 ⏩</button><span id="ptitle" style="flex:1"></span><button id="psubbtn">💬 Subtitles</button><button>⛶</button></div>
+  </div>
+</div>
+<div class="note">Prototype only — fake data & colours. The real app will use your actual files and real posters.</div>
+
+<script>
+const D=[
+ {t:"Inception",y:2010,c:"movie",q:"4K",g:"Sci-Fi · Thriller",r:"8.8",d:"A thief who steals corporate secrets through dream-sharing technology is given the inverse task of planting an idea.",p:0,subs:["English","Arabic","French"]},
+ {t:"The Matrix",y:1999,c:"movie",q:"4K",g:"Sci-Fi · Action",r:"8.7",d:"A hacker learns the world he lives in is a simulation and joins a rebellion against its machine rulers.",p:60,subs:["English","Arabic"]},
+ {t:"Pulp Fiction",y:1994,c:"movie",q:"4K",g:"Crime · Drama",r:"8.9",d:"The lives of two hitmen, a boxer and a pair of bandits intertwine in four tales of violence and redemption.",p:100,subs:["English","French"]},
+ {t:"Joker",y:2019,c:"movie",q:"4K HDR",g:"Crime · Drama",r:"8.4",d:"A failed comedian descends into madness and becomes a criminal mastermind in Gotham City.",p:20,subs:["English"]},
+ {t:"Parasite",y:2019,c:"movie",q:"4K",g:"Thriller · Drama",r:"8.5",d:"A poor family schemes to become employed by a wealthy household.",p:0,subs:["English","Korean","Arabic"]},
+ {t:"The Godfather",y:1972,c:"movie",q:"4K",g:"Crime · Drama",r:"9.2",d:"The aging patriarch of a crime dynasty transfers control to his reluctant son.",p:0,subs:["English","Arabic"]},
+ {t:"John Wick",y:2014,c:"movie",q:"4K",g:"Action",r:"7.4",d:"A retired hitman seeks vengeance for the killing of his dog.",p:0,subs:["English"]},
+ {t:"Fight Club",y:1999,c:"movie",q:"4K",g:"Drama",r:"8.8",d:"An insomniac office worker and a soap maker form an underground fight club.",p:100,subs:["English","French"]},
+ {t:"Shutter Island",y:2010,c:"movie",q:"4K",g:"Mystery · Thriller",r:"8.2",d:"A US marshal investigates a psychiatric facility's missing patient.",p:0,subs:["English"]},
+ {t:"The Prestige",y:2006,c:"movie",q:"4K",g:"Mystery · Drama",r:"8.5",d:"Two rival magicians engage in a bitter battle for supremacy.",p:0,subs:["English","Arabic"]},
+ {t:"WALL-E",y:2008,c:"movie",q:"4K",g:"Animation · Family",r:"8.4",d:"A lonely robot left on Earth finds a new purpose when a probe robot arrives.",p:0,subs:["English","French"]},
+ {t:"Whiplash",y:2014,c:"movie",q:"4K",g:"Drama · Music",r:"8.5",d:"A young drummer is pushed to his limits by a ruthless instructor.",p:45,subs:["English"]},
+ {t:"Spirited Away",y:2001,c:"anime",q:"1080p",g:"Anime · Fantasy",r:"8.6",d:"A girl wanders into a world ruled by gods, witches and spirits.",p:70,subs:["English","Japanese","Arabic"]},
+ {t:"Princess Mononoke",y:1997,c:"anime",q:"1080p",g:"Anime · Adventure",r:"8.3",d:"A prince becomes embroiled in a struggle between forest gods and an iron town.",p:0,subs:["English","Japanese"]},
+ {t:"Demo Series One",y:2022,c:"series",q:"1080p",g:"Drama",r:"8.1",d:"(Mock) Folders like Show/Season 1/S01E01.mkv are grouped automatically into seasons and episodes.",p:30,subs:["English","Arabic"],eps:["Pilot","The Offer","Fallout","Long Night","Reckoning"]},
+ {t:"Demo Anime Series",y:2020,c:"anime",q:"1080p",g:"Anime · Action",r:"8.7",d:"(Mock) Anime series work the same way as series, with their own tab.",p:10,subs:["English","Japanese"],eps:["Beginnings","The Gate","Rival","Awakening"]},
+];
+let tab="home",style="a",watch=new Set(["Inception","Pulp Fiction"]);
+const hue=s=>[...s].reduce((a,c)=>a*31+c.charCodeAt(0),7)%360;
+const bg=d=>`linear-gradient(160deg,hsl(${hue(d.t)},55%,38%),hsl(${(hue(d.t)+50)%360},60%,14%))`;
+const $=s=>document.querySelector(s);
+const card=(d,wide)=>`<div class="card" style="background:${bg(d)}" data-t="${d.t}">${d.p===100?'<span class="tick">✓ Watched</span>':''}<div>${d.t}<small>${d.y} · ${d.q}</small></div>${d.p&&d.p<100?`<div class="bar"><i style="width:${d.p}%"></i></div>`:''}</div>`;
+const rowH=(title,arr,wide)=>arr.length?`<section class="row ${wide?'wide':''}"><h2>${title}</h2><div class="track">${arr.map(d=>card(d)).join('')}</div></section>`:'';
+function render(){
+  const q=$('#q').value.toLowerCase();
+  let list=D.filter(d=>d.t.toLowerCase().includes(q));
+  let h='';
+  if(tab==='list'){
+    const l=list.filter(d=>watch.has(d.t));
+    h=`<div style="height:90px"></div>`+(l.length?rowH('My List',l):'<div class="empty">Your list is empty — press “+ My List” on any title.</div>');
+  }else{
+    const pool=tab==='home'?list:list.filter(d=>d.c===tab);
+    const f=pool[0]||D[0];
+    h=`<div class="hero" style="background:${bg(f)}"><div class="in"><h1>${f.t}</h1><div class="meta"><b>${f.r*10}% match</b><span>${f.y}</span><span>${f.q}</span><span>${f.g}</span></div><p>${f.d}</p><div class="btns"><button class="btn play" data-play="${f.t}">▶ Play</button><button class="btn info" data-t="${f.t}">ⓘ More info</button></div></div></div>`;
+    const cont=pool.filter(d=>d.p>0&&d.p<100);
+    h+=rowH('Continue watching',cont,1);
+    h+=rowH('My List',pool.filter(d=>watch.has(d.t)));
+    h+=rowH(tab==='home'?'All titles':'All '+tab,pool);
+    if(tab==='home'){h+=rowH('Recently added',[...pool].reverse().slice(0,8));h+=rowH('Watch again',pool.filter(d=>d.p===100));}
+    else h+=rowH('Top rated',[...pool].sort((a,b)=>b.r-a.r));
+  }
+  $('#app').innerHTML=h;
+}
+function openModal(t){
+  const d=D.find(x=>x.t===t);
+  $('#box').innerHTML=`<div class="top" style="background:${bg(d)}"><button class="x" onclick="closeModal()">✕</button><div><h1>${d.t}</h1><div class="btns"><button class="btn play" data-play="${d.t}">▶ ${d.p>0&&d.p<100?'Resume':'Play'}</button><button class="btn info" data-list="${d.t}">${watch.has(d.t)?'✓ In My List':'+ My List'}</button></div></div></div>
+  <div class="body"><div><div class="meta"><b>${d.r*10}% match</b><span>${d.y}</span><span>${d.q}</span></div><p>${d.d}</p>
+  <div class="sub">💬 Subtitles: <select id="subsel"><option>Off</option>${d.subs.map((s,i)=>`<option ${i==0?'selected':''}>${s}</option>`).join('')}<option>＋ Add subtitle file…</option></select></div></div>
+  <div class="side">Genres: <span>${d.g}</span><br>Rating: <span>★ ${d.r}</span><br>Type: <span>${d.c}</span><br>Audio: <span>English 5.1</span></div>
+  ${d.eps?`<div class="eps"><h3 style="margin-bottom:8px">Season 1</h3>${d.eps.map((e,i)=>`<div class="ep" data-play="${d.t}" data-ep="${i+1}. ${e}"><span class="n">${i+1}</span><div class="t" style="background:${bg({t:d.t+i})}"></div><div><b>${e}</b><div style="color:var(--muted);font-size:13px">45m</div></div></div>`).join('')}</div>`:''}</div>`;
+  $('#modal').classList.add('open');
+}
+function closeModal(){$('#modal').classList.remove('open')}
+let cur=null,curSub="English";
+const lines=["I told you this would work.","We don't have much time.","Are you sure about this?","Stay close to me."];
+function play(t,ep){
+  cur=D.find(x=>x.t===t);closeModal();
+  curSub=document.getElementById('subsel')?.value||cur.subs[0];
+  $('#ptitle').textContent=cur.t+(ep?' — '+ep:'');
+  $('#pscreen').style.background=bg(cur);
+  $('#player').classList.add('open');setSub();
+}
+function setSub(){$('#psub').textContent=curSub==='Off'||curSub.startsWith('＋')?'':'['+curSub+'] '+lines[0]}
+function menu(){
+  $('#pmenu').innerHTML='<h4>Subtitles</h4>'+['Off',...cur.subs,'＋ Load from file…'].map(s=>`<div class="o ${s===curSub?'on':''}" data-s="${s}">${s}</div>`).join('');
+  $('#pmenu').classList.toggle('open');
+}
+document.addEventListener('click',e=>{
+  const t=e.target;
+  const tabEl=t.closest('[data-tab]');if(tabEl){tab=tabEl.dataset.tab;document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('on',a===tabEl));render();return}
+  const pl=t.closest('[data-play]');if(pl){play(pl.dataset.play,pl.dataset.ep);return}
+  const li=t.closest('[data-list]');if(li){const n=li.dataset.list;watch.has(n)?watch.delete(n):watch.add(n);openModal(n);render();return}
+  const c=t.closest('[data-t]');if(c){openModal(c.dataset.t);return}
+  const s=t.closest('[data-s]');if(s){curSub=s.dataset.s;setSub();$('#pmenu').classList.remove('open');return}
+  if(t.id==='psubbtn'){menu();return}
+  if(t.id==='pback'){$('#player').classList.remove('open');$('#pmenu').classList.remove('open');return}
+  if(t.id==='modal')closeModal();
+  if(t.id==='theme'){style=style==='a'?'b':'a';document.body.className=style==='b'?'b':'';t.textContent='Style: '+style.toUpperCase();}
+});
+$('#q').addEventListener('input',render);
+render();
+</script>
+</body>
+</html>
