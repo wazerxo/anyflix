@@ -334,9 +334,78 @@ function setupIpc() {
   ipcMain.handle('fullscreen', (_e, on) => win.setFullScreen(on));
 }
 
+// ---------- updates (GitHub Releases) ----------
+const REPO_URL = 'https://github.com/wazerxo/anyflix';
+let updater = null;
+function getUpdater() {
+  if (updater) return updater;
+  const { autoUpdater } = require('electron-updater');
+  autoUpdater.autoDownload = false;          // ask first
+  autoUpdater.autoInstallOnAppQuit = true;   // once downloaded, installs when AnyFlix closes
+  autoUpdater.fullChangelog = true;          // notes for every version since the installed one
+  if (process.env.ANYFLIX_UPDATE_URL) {      // testing against a local server
+    autoUpdater.forceDevUpdateConfig = true;
+    autoUpdater.setFeedURL({ provider: 'generic', url: process.env.ANYFLIX_UPDATE_URL });
+  }
+  const send = (ch, data) => win?.webContents.send(ch, data);
+  autoUpdater.on('download-progress', p => send('update:progress', { percent: p.percent, bytesPerSecond: p.bytesPerSecond, transferred: p.transferred, total: p.total }));
+  autoUpdater.on('update-downloaded', i => send('update:downloaded', { version: i.version }));
+  autoUpdater.on('error', e => send('update:error', { message: String(e?.message || e).split('\n')[0] }));
+  updater = autoUpdater;
+  return updater;
+}
+const canUpdate = () => app.isPackaged || !!process.env.ANYFLIX_UPDATE_URL;
+
+function notesOf(info) {
+  const n = info.releaseNotes;
+  if (!n) return [];
+  if (typeof n === 'string') return [{ version: info.version, note: n }];
+  return n.map(x => ({ version: x.version, note: x.note || '' }));
+}
+
+async function checkForUpdate() {
+  if (!canUpdate()) return { status: 'dev', current: app.getVersion() };
+  const r = await getUpdater().checkForUpdates();
+  const info = r?.updateInfo;
+  const available = !!(r?.isUpdateAvailable ?? (info && info.version !== app.getVersion()));
+  if (!available) return { status: 'latest', current: app.getVersion() };
+  return {
+    status: 'available', current: app.getVersion(), version: info.version,
+    date: info.releaseDate, notes: notesOf(info), url: `${REPO_URL}/releases/tag/v${info.version}`,
+  };
+}
+
+function setupUpdateIpc() {
+  ipcMain.handle('app:version', () => app.getVersion());
+  ipcMain.handle('update:check', async () => {
+    try { return await checkForUpdate(); }
+    catch (e) { return { status: 'error', message: String(e?.message || e).split('\n')[0], current: app.getVersion() }; }
+  });
+  ipcMain.handle('update:download', async () => { await getUpdater().downloadUpdate(); return true; });
+  ipcMain.handle('update:install', () => { setImmediate(() => getUpdater().quitAndInstall(false, true)); });
+  ipcMain.handle('update:skip', (_e, version) => { settings.skipVersion = version; save('settings.json', settings, true); });
+  ipcMain.handle('openExternal', (_e, url) => { if (/^https:\/\/github\.com\//.test(url)) shell.openExternal(url); });
+}
+
+// Check a few seconds after start-up; the renderer shows the window.
+function autoCheck() {
+  if (!canUpdate() || settings.autoUpdate === false) return;
+  setTimeout(async () => {
+    try {
+      const r = await checkForUpdate();
+      if (r.status === 'available' && r.version !== settings.skipVersion) win?.webContents.send('update:available', r);
+    } catch (e) { console.error('Update check failed:', e?.message || e); }
+  }, 4000);
+}
+
 app.whenReady().then(() => {
   registerProtocol();
   setupIpc();
+  setupUpdateIpc();
   createWindow();
+  win.webContents.once('did-finish-load', autoCheck);
+  // Links inside release notes open in the browser, never inside AnyFlix.
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (/^https:\/\//.test(url)) shell.openExternal(url); } });
 });
 app.on('window-all-closed', () => { stopTranscode(); app.quit(); });

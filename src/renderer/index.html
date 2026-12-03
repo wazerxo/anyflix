@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self' media:; img-src 'self' media: https://image.tmdb.org data:; media-src media: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' media:; img-src 'self' media: https://image.tmdb.org https://github.com https://*.githubusercontent.com data:; media-src media: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'">
 <title>AnyFlix</title>
 <link rel="stylesheet" href="styles.css">
 </head>
@@ -55,6 +55,15 @@
     </div>
   </div>
   <div class="pmenu" id="pMenu"></div>
+</div>
+
+<div class="umodal" id="umodal">
+  <div class="ubox">
+    <div class="uhead"><img src="icon.png" alt=""><span>Update Available</span><button class="ux" data-uclose title="Close">✕</button></div>
+    <div class="usub"><span id="uTitle"></span><a href="#" id="uLink">View on GitHub</a></div>
+    <div class="unotes" id="uNotes"></div>
+    <div class="ufoot" id="uFoot"></div>
+  </div>
 </div>
 
 <div id="toast" class="toast"></div>

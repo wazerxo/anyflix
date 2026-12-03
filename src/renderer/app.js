@@ -514,6 +514,10 @@ function openSettings(msg) {
         <button data-fdel="${i}" title="Remove">✕</button></div>`).join('') || '<div class="hint">No folders yet.</div>'}</div>
       <button class="btn grey" id="sAdd" style="font-size:14px;padding:8px 16px">＋ Add folder</button>
       <div class="hint"><b>Auto</b> detects movies and episodes (S01E01) by itself and puts Japanese animation in Anime. Pick <b>Anime</b> for a folder of anime series so episodes like “Show - 05” are grouped.</div>
+      <h3>Updates</h3>
+      <div class="uprow"><span style="color:#ccc">AnyFlix version <b id="sVer">${esc(appVersion)}</b></span>
+        <button class="btn grey" id="sUpd" style="font-size:14px;padding:0 16px;height:36px">Check for updates</button><span class="hint" id="sUpdMsg" style="margin:0"></span></div>
+      <label class="check"><input type="checkbox" id="sAuto" ${settings.autoUpdate === false ? '' : 'checked'}> Check for updates when AnyFlix starts</label>
       <div id="sMsg"></div>
       <div class="btns" style="margin-top:26px"><button class="btn red" id="sSave">Save & scan library</button><button class="btn grey" id="sRefetch" title="Download posters and descriptions again for everything">Refresh all info</button></div>`;
   };
@@ -523,6 +527,17 @@ function openSettings(msg) {
   sbox.onclick = async e => {
     const t = e.target;
     if (t.id === 'sShow') { const k = $('#sKey'); k.type = k.type === 'password' ? 'text' : 'password'; t.textContent = k.type === 'password' ? 'Show' : 'Hide'; }
+    if (t.id === 'sUpd') {
+      t.disabled = true;
+      $('#sUpdMsg').textContent = 'Checking…';
+      const r = await window.api.checkUpdate();
+      t.disabled = false;
+      if (r.status === 'available') { $('#sUpdMsg').textContent = `Version ${r.version} is available`; showUpdate(r); }
+      else if (r.status === 'latest') $('#sUpdMsg').textContent = '✓ You have the latest version';
+      else if (r.status === 'dev') $('#sUpdMsg').textContent = 'Updates only work in the installed app';
+      else $('#sUpdMsg').innerHTML = `<span class="err" style="margin:0">Couldn't check: ${esc(r.message)}</span>`;
+    }
+    if (t.id === 'sAuto') { settings.autoUpdate = t.checked; window.api.saveSettings({ apiKey: settings.apiKey, folders: settings.folders, autoUpdate: t.checked }); }
     if (t.id === 'sAdd') { const p = await window.api.pickFolder(); if (p) { const key = $('#sKey').value; folders.push({ path: p, type: 'auto' }); draw(); $('#sKey').value = key; } }
     if (t.dataset.fdel) { const key = $('#sKey').value; folders.splice(+t.dataset.fdel, 1); draw(); $('#sKey').value = key; }
     if (t.id === 'sSave' || t.id === 'sRefetch') {
@@ -536,6 +551,88 @@ function openSettings(msg) {
   };
   sbox.onchange = e => { if (e.target.dataset.ftype) folders[+e.target.dataset.ftype].type = e.target.value; };
 }
+
+// ---------- updates ----------
+let appVersion = '';
+let pendingUpdate = null;
+
+// Release notes come from GitHub as HTML; keep only harmless formatting.
+function cleanNotes(html) {
+  if (!/<[a-z][\s\S]*>/i.test(html)) return mdLite(html);
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  doc.querySelectorAll('script,style,iframe,object,embed,form,input,button,link,meta,video,audio').forEach(n => n.remove());
+  doc.querySelectorAll('*').forEach(el => {
+    for (const a of [...el.attributes]) {
+      const n = a.name.toLowerCase();
+      if (n.startsWith('on') || n === 'style' || ((n === 'href' || n === 'src') && !/^https:\/\//i.test(a.value))) el.removeAttribute(a.name);
+    }
+  });
+  return doc.body.innerHTML;
+}
+// Minimal Markdown for plain-text notes: headings, bullets, **bold**, `code`.
+function mdLite(text) {
+  const inline = s => esc(s)
+    .replace(/\[([^\]]+)\]\((https:\/\/[^)\s]+)\)/g, '<a href="$2">$1</a>')
+    .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`(.+?)`/g, '<code>$1</code>');
+  let out = '', inList = false;
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const li = line.match(/^\s*[-*]\s+(.*)/), h = line.match(/^(#{1,3})\s+(.*)/);
+    if (li) { if (!inList) { out += '<ul>'; inList = true; } out += `<li>${inline(li[1])}</li>`; continue; }
+    if (inList) { out += '</ul>'; inList = false; }
+    if (h) out += `<h${h[1].length + 1}>${inline(h[2])}</h${h[1].length + 1}>`;
+    else if (line.trim()) out += `<p>${inline(line)}</p>`;
+  }
+  return out + (inList ? '</ul>' : '');
+}
+
+function showUpdate(u) {
+  pendingUpdate = u;
+  $('#uTitle').textContent = `AnyFlix ${u.version} is available for download (you have ${u.current}).`;
+  $('#uLink').onclick = e => { e.preventDefault(); window.api.openExternal(u.url); };
+  const notes = u.notes?.length ? u.notes : [{ version: u.version, note: 'No release notes.' }];
+  $('#uNotes').innerHTML = `<h2>Changes since ${esc(u.current)}</h2>` +
+    notes.map(n => (notes.length > 1 ? `<div class="ver">Version ${esc(n.version)}</div>` : '') + cleanNotes(n.note)).join('');
+  $('#uNotes').querySelectorAll('a').forEach(a => a.onclick = e => { e.preventDefault(); if (a.href) window.api.openExternal(a.href); });
+  $('#uFoot').innerHTML = `<div class="q">Would you like to download this update?</div>
+    <div class="ubtns"><button class="ubtn primary" id="uYes">Yes</button><button class="ubtn" id="uLater">Remind Me Later</button><button class="ubtn" id="uSkip">Skip This Version</button></div>`;
+  $('#umodal').classList.add('open');
+}
+function closeUpdate() { $('#umodal').classList.remove('open'); }
+
+$('#umodal').addEventListener('click', async e => {
+  const t = e.target;
+  if (t.closest('[data-uclose]') || t.id === 'uLater' || t.id === 'umodal') {
+    // While downloading, closing just hides the window; the download continues.
+    closeUpdate(); return;
+  }
+  if (t.id === 'uSkip') { await window.api.skipUpdate(pendingUpdate.version); closeUpdate(); toast(`Version ${esc(pendingUpdate.version)} skipped. You can still update from Settings.`, null, 5000); return; }
+  if (t.id === 'uYes') {
+    $('#uFoot').innerHTML = `<div class="q">Downloading AnyFlix ${esc(pendingUpdate.version)}…</div><div class="uprog"><i id="uBar"></i></div>
+      <div class="ubtns" style="justify-content:space-between;align-items:center"><span class="ustat" id="uStat">Starting…</span><button class="ubtn" data-uclose>Hide</button></div>`;
+    window.api.downloadUpdate().catch(() => {});
+    return;
+  }
+  if (t.id === 'uInstall') { $('#uFoot').innerHTML = '<div class="q">Restarting to install…</div>'; window.api.installUpdate(); }
+});
+const mb = b => (b / 1048576).toFixed(1);
+window.api.onUpdateProgress(p => {
+  const bar = $('#uBar'); if (!bar) return;
+  bar.style.width = p.percent.toFixed(1) + '%';
+  $('#uStat').textContent = `${Math.floor(p.percent)}% · ${mb(p.transferred)} / ${mb(p.total)} MB · ${mb(p.bytesPerSecond)} MB/s`;
+});
+window.api.onUpdateDownloaded(d => {
+  $('#uFoot').innerHTML = `<div class="q">AnyFlix ${esc(d.version)} is ready. Restart now to install it? (Otherwise it installs when you close AnyFlix.)</div>
+    <div class="ubtns"><button class="ubtn primary" id="uInstall">Restart now</button><button class="ubtn" data-uclose>Later</button></div>`;
+  if (!$('#umodal').classList.contains('open')) toast(`Update ${esc(d.version)} downloaded — it will install when you close AnyFlix.`, null, 8000);
+});
+window.api.onUpdateError(err => {
+  if ($('#uBar')) $('#uFoot').innerHTML = `<div class="q err">Download failed: ${esc(err.message)}</div><div class="ubtns"><button class="ubtn primary" id="uYes">Try again</button><button class="ubtn" data-uclose>Close</button></div>`;
+});
+window.api.onUpdateAvailable(u => {
+  // Don't interrupt a movie: wait until the player is closed.
+  const tryShow = () => { if ($('#player').classList.contains('open')) setTimeout(tryShow, 5000); else showUpdate(u); };
+  tryShow();
+});
 
 // ---------- scanning ----------
 async function scan(opts = {}) {
@@ -960,6 +1057,7 @@ window.addEventListener('scroll', () => $('#nav').classList.toggle('solid', wind
 (async () => {
   const d = await window.api.init();
   settings = d.settings; items = d.library; state = d.state;
+  appVersion = await window.api.version();
   applySubStyle();
   render();
   if (!settings.apiKey) {

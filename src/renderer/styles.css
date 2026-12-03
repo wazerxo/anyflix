@@ -181,6 +181,43 @@ select, .input { background: #111; color: #fff; border: 1px solid #555; padding:
 .err { color: #ff6b6b; font-size: 13px; margin-top: 8px; }
 .ok { color: var(--green); font-size: 13px; margin-top: 8px; }
 
+/* ---------- update window ---------- */
+.umodal { position: fixed; inset: 0; z-index: 300; background: rgba(0,0,0,.65); display: none; align-items: center; justify-content: center; padding: 30px; }
+.umodal.open { display: flex; }
+.ubox { width: min(680px, 100%); max-height: 86vh; background: #1f1f22; border: 1px solid #333; border-radius: 10px; box-shadow: 0 20px 60px #000; display: flex; flex-direction: column; overflow: hidden; animation: pop .2s ease-out; }
+.uhead { display: flex; align-items: center; gap: 10px; padding: 12px 14px 12px 16px; font-size: 15px; }
+.uhead img { width: 20px; height: 20px; border-radius: 4px; }
+.uhead span { flex: 1; }
+.ux { background: none; border: 0; color: #ccc; font-size: 16px; cursor: pointer; width: 30px; height: 30px; border-radius: 4px; }
+.ux:hover { background: #333; color: #fff; }
+.usub { display: flex; justify-content: space-between; gap: 16px; padding: 0 16px 10px; font-size: 13.5px; color: #ddd; }
+.usub a { color: #ff4d6d; text-decoration: underline; white-space: nowrap; }
+.unotes { margin: 0 12px; background: #141416; border: 1px solid #333; border-radius: 6px; padding: 14px 20px; overflow-y: auto; flex: 1; min-height: 140px; font-size: 13.5px; line-height: 1.55; color: #ddd; user-select: text; -webkit-user-select: text; }
+.unotes h1, .unotes h2 { font-size: 21px; margin: 6px 0 8px; color: #fff; }
+.unotes h3 { font-size: 16px; margin: 14px 0 6px; color: #fff; }
+.unotes .ver { font-size: 12px; color: #888; text-transform: uppercase; letter-spacing: .5px; margin-top: 16px; border-top: 1px solid #2c2c30; padding-top: 12px; }
+.unotes .ver:first-child { margin-top: 0; border-top: 0; padding-top: 0; }
+.unotes ul { padding-left: 22px; margin: 6px 0; }
+.unotes li { margin: 5px 0; }
+.unotes a { color: #ff4d6d; }
+.unotes b, .unotes strong { color: #fff; }
+.unotes code { background: #2a2a2e; padding: 1px 5px; border-radius: 3px; }
+.ufoot { padding: 14px 16px 16px; }
+.ufoot .q { font-size: 14px; color: #ddd; margin-bottom: 12px; }
+.ubtns { display: flex; justify-content: flex-end; gap: 10px; }
+.ubtn { border: 1px solid #444; background: #2a2a2e; color: #eee; padding: 0 20px; height: 38px; border-radius: 6px; font-size: 14px; cursor: pointer; font-family: inherit; }
+.ubtn:hover { background: #343438; }
+.ubtn.primary { background: #f0405e; border-color: #f0405e; color: #fff; min-width: 110px; }
+.ubtn.primary:hover { background: #ff5a75; }
+.uprog { height: 6px; background: #333; border-radius: 3px; overflow: hidden; margin: 6px 0 8px; }
+.uprog i { display: block; height: 100%; width: 0; background: #f0405e; transition: width .3s; }
+.ustat { font-size: 13px; color: #aaa; }
+
+/* settings: updates */
+.uprow { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.check { display: flex; align-items: center; gap: 8px; font-size: 14px; color: #ccc; margin-top: 12px; cursor: pointer; }
+.check input { accent-color: var(--accent); width: 16px; height: 16px; }
+
 /* ---------- toast ---------- */
 .toast { position: fixed; right: 20px; bottom: 20px; z-index: 200; background: #222; border-left: 4px solid var(--accent); padding: 12px 18px; border-radius: 4px; box-shadow: 0 6px 24px #000; font-size: 14px; display: none; max-width: 380px; }
 .toast.show { display: block; }
