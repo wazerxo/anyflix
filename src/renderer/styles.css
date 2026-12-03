@@ -4,7 +4,10 @@
 }
 * { box-sizing: border-box; margin: 0; }
 html, body { background: var(--bg); color: var(--text); font-family: "Segoe UI", system-ui, sans-serif; }
-body { min-height: 100vh; overflow-x: hidden; }
+body { min-height: 100vh; overflow-x: hidden; user-select: none; -webkit-user-select: none; cursor: default; }
+input, textarea { user-select: text; -webkit-user-select: text; }
+img { -webkit-user-drag: none; }
+svg { display: block; flex: none; }
 body.noscroll { overflow: hidden; }
 button { font-family: inherit; }
 ::-webkit-scrollbar { width: 10px; height: 0; }
@@ -25,8 +28,8 @@ nav a { color: #e5e5e5; font-size: 14.5px; cursor: pointer; transition: color .2
 nav a:hover { color: #b3b3b3; }
 nav a.on { color: #fff; font-weight: 700; }
 .sp { flex: 1; }
-.searchbox { display: flex; align-items: center; gap: 6px; background: rgba(0,0,0,.6); border: 1px solid rgba(255,255,255,.35); padding: 0 10px; height: 34px; }
-.searchbox span { font-size: 18px; color: #ccc; }
+.searchbox { display: flex; align-items: center; gap: 8px; background: rgba(0,0,0,.6); border: 1px solid rgba(255,255,255,.35); padding: 0 10px; height: 34px; color: #ccc; }
+.searchbox:focus-within { border-color: #fff; color: #fff; }
 .searchbox input { background: none; border: 0; outline: 0; color: #fff; width: 200px; font-size: 14px; }
 .icon { background: none; border: 0; color: #fff; font-size: 22px; cursor: pointer; }
 
@@ -41,7 +44,7 @@ nav a.on { color: #fff; font-weight: 700; }
 .meta .match { color: var(--green); font-weight: 700; }
 .meta .badge { border: 1px solid rgba(255,255,255,.45); padding: 0 6px; font-size: 12px; border-radius: 3px; }
 .btns { display: flex; gap: 10px; margin-top: 22px; flex-wrap: wrap; }
-.btn { border: 0; padding: 10px 26px; font-size: 17px; font-weight: 700; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; gap: 10px; }
+.btn { border: 0; padding: 0 26px 0 22px; height: 44px; font-size: 17px; font-weight: 700; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; gap: 10px; line-height: 1; }
 .btn.play { background: #fff; color: #000; }
 .btn.play:hover { background: rgba(255,255,255,.75); }
 .btn.grey { background: rgba(109,109,110,.7); color: #fff; }
@@ -84,6 +87,23 @@ nav a.on { color: #fff; font-weight: 700; }
 .pagetitle { padding: 0 4vw 6px; font-size: 30px; font-weight: 800; }
 .pagesub { padding: 0 4vw 16px; color: var(--muted); }
 
+/* My List */
+.listhead { display: flex; align-items: center; gap: 30px; padding-right: 4vw; flex-wrap: wrap; margin-bottom: 14px; }
+.listhead .pagetitle { padding-bottom: 0; }
+.seg { display: flex; background: #1c1c1f; border-radius: 99px; padding: 4px; }
+.seg button { background: none; border: 0; color: #bbb; font-size: 14px; font-weight: 600; padding: 8px 18px; border-radius: 99px; cursor: pointer; }
+.seg button span { color: #777; margin-left: 4px; font-weight: 400; }
+.seg button.on { background: #fff; color: #000; }
+.seg button.on span { color: #555; }
+.libtag { position: absolute; top: 6px; left: 6px; background: var(--accent); color: #fff; border-radius: 3px; font-size: 10.5px; font-weight: 700; padding: 2px 6px; text-transform: uppercase; letter-spacing: .3px; }
+.quick { display: flex; gap: 8px; margin-top: 8px; }
+.quick button { width: 34px; height: 34px; border-radius: 50%; border: 2px solid rgba(255,255,255,.55); background: rgba(20,20,20,.7); color: #fff; display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
+.quick button:hover { border-color: #fff; background: rgba(60,60,60,.9); }
+.quick button.on { background: #fff; color: #000; border-color: #fff; }
+.quick button svg { width: 18px; height: 18px; }
+.quick button:disabled, .btn:disabled { opacity: .5; cursor: progress; }
+.btn.round.on { background: #fff; color: #000; border-color: #fff; }
+.badge.dim { color: #999; border-color: #555; }
 .empty { padding: 140px 4vw; color: var(--muted); max-width: 760px; line-height: 1.7; }
 .empty h2 { color: #fff; margin-bottom: 10px; }
 .empty code { background: #222; padding: 2px 6px; border-radius: 4px; color: #ddd; }

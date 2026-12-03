@@ -10,14 +10,40 @@ const fmt = s => {
 const hue = s => [...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % 360;
 const gradient = t => `linear-gradient(160deg,hsl(${hue(t)},45%,30%),hsl(${(hue(t) + 40) % 360},50%,10%))`;
 
-let settings, items = [], state, tab = 'home', query = '';
+const ICON = {
+  play: '<svg viewBox="0 0 24 24" width="24" height="24"><path d="M7 4.2v15.6L20 12z" fill="currentColor"/></svg>',
+  info: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9.5"/><path d="M12 10.8v6.2" stroke-linecap="round"/><circle cx="12" cy="7.4" r="1.25" fill="currentColor" stroke="none"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  check: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  eye: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
+  eyeOn: '<svg viewBox="0 0 24 24" width="22" height="22"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" fill="currentColor"/><circle cx="12" cy="12" r="3.2" fill="#181818"/></svg>',
+};
+
+let settings, items = [], state, tab = 'home', query = '', isFull = false;
 const byId = id => items.find(i => i.id === id);
 
 // ---------- helpers on items ----------
 const T = it => it.meta?.title || it.title;
 const Y = it => it.meta?.year || it.year || '';
 const videoIds = it => it.kind === 'movie' ? [it.id] : it.episodes.map(e => e.id);
-const isWatched = it => videoIds(it).every(v => state.watched[v]);
+// My List keys: 'movie:<tmdbId>', 'tv:<tmdbId>', or 'local:<itemId>' for files TMDB doesn't know.
+const keyOf = it => it.meta?.tmdbId ? `${it.kind === 'series' ? 'tv' : 'movie'}:${it.meta.tmdbId}` : `local:${it.id}`;
+const entryOf = it => state.mylist[keyOf(it)];
+const inList = it => !!entryOf(it)?.want;
+const filesWatched = it => videoIds(it).every(v => state.watched[v]);
+const isWatched = it => filesWatched(it) || !!entryOf(it)?.seenAt;
+const ownedByKey = () => new Map(items.map(i => [keyOf(i), i]));
+function entryFromItem(it) {
+  const m = it.meta || {};
+  return { ...m, key: keyOf(it), kind: it.kind === 'series' ? 'tv' : 'movie', tmdbId: m.tmdbId || null, title: T(it), year: Y(it) || null };
+}
+// Add/update a My List entry; entries that are neither "want" nor "watched" are removed.
+async function updateEntry(base, patch) {
+  const cur = state.mylist[base.key] || { ...base, want: false, seenAt: null, addedAt: Date.now() };
+  const e = { ...cur, ...patch };
+  if (patch.want) e.addedAt = Date.now();
+  state.mylist = (!e.want && !e.seenAt) ? await window.api.mylistRemove(e.key) : await window.api.mylistPut(e);
+}
 function quality(it) {
   const f = (it.file || it.episodes?.[0]?.file || '') + ' ' + (it.folder || '');
   const q = [];
@@ -56,14 +82,14 @@ function inProgress(it) {
 }
 
 // ---------- rendering ----------
-function card(it, wide = false) {
+function card(it, wide = false, extra = '') {
   const m = it.meta;
   const r = resumeInfo(it);
   if (wide) {
     const pic = (r.ep && epMeta(it, r.ep).still) || m?.backdrop;
     const sub = r.ep ? `${epLabel(r.ep)} · ${esc(epMeta(it, r.ep).title || 'Episode ' + r.ep.episode)}` : (r.d ? `${fmt(r.d - r.t)} left` : '');
     return `<div class="card wide" data-open="${it.id}" data-resume="1" style="background-image:url('${img(pic)}');${pic ? '' : 'background:' + gradient(T(it))}">
-      <div class="playico">▶</div>
+      <div class="playico">${ICON.play.replace(/24/g, '48')}</div>
       <div class="label">${esc(T(it))}<small>${sub}</small></div>
       <div class="bar"><i style="width:${Math.round(r.pct * 100)}%"></i></div></div>`;
   }
@@ -73,7 +99,7 @@ function card(it, wide = false) {
     ${poster ? '' : `<div class="ph">${esc(T(it))}</div>`}
     ${isWatched(it) ? '<span class="tick">✓ Watched</span>' : ''}
     <div class="hover"><b>${esc(T(it))}</b>${m?.rating ? `<span>★ ${m.rating}</span> · ` : ''}${Y(it)}${it.kind === 'series' ? ` · ${it.episodes.length} ep` : ''}<br>${esc((m?.genres || []).slice(0, 3).join(' · '))}</div>
-    ${bar}</div>`;
+    ${extra}${bar}</div>`;
 }
 
 function row(title, list, wide = false) {
@@ -97,7 +123,7 @@ function hero(pool) {
     <div class="in"><h1>${esc(T(f))}</h1>
       <div class="meta">${m.rating ? `<span class="match">★ ${m.rating}</span>` : ''}<span>${Y(f)}</span>${m.certification ? `<span class="badge">${esc(m.certification)}</span>` : ''}${quality(f).map(q => `<span class="badge">${q}</span>`).join('')}<span>${esc((m.genres || []).slice(0, 3).join(' · '))}</span></div>
       <p>${esc(m.overview || '')}</p>
-      <div class="btns"><button class="btn play" data-play="${f.id}">▶ ${r.t > 30 ? 'Resume' : 'Play'}</button><button class="btn grey" data-open="${f.id}">ⓘ More Info</button></div>
+      <div class="btns"><button class="btn play" data-play="${f.id}">${ICON.play} ${r.t > 30 ? 'Resume' : 'Play'}</button><button class="btn grey" data-open="${f.id}">${ICON.info} More Info</button></div>
     </div></div>`;
 }
 
@@ -119,19 +145,18 @@ function render() {
   const sorted = [...items].sort((a, b) => T(a).localeCompare(T(b)));
   if (!items.length) { app.innerHTML = emptyLibrary(); return; }
 
-  if (query) {
-    const res = sorted.filter(it => matchesQuery(it, query.toLowerCase()));
-    app.innerHTML = `<div class="rows flat"><div class="pagesub">Results for “${esc(query)}”</div>${res.length ? `<div class="grid">${res.map(it => card(it)).join('')}</div>` : '<div class="empty">No titles match your search.</div>'}</div>`;
-    return;
-  }
-
-  if (tab === 'list') {
-    const list = state.list.map(byId).filter(Boolean);
-    app.innerHTML = `<div class="rows flat"><div class="pagetitle">My List</div>${list.length ? `<div class="grid">${list.map(it => card(it)).join('')}</div>` : '<div class="empty">Your list is empty. Open any title and press <b>＋</b> to save it here.</div>'}</div>`;
-    return;
-  }
+  if (tab === 'list') { renderMyList(); return; }
 
   const pool = tab === 'home' ? sorted : sorted.filter(i => i.category === tab);
+
+  // Search in Home/Movies/Series/Anime only looks at titles you have on disk, in that section.
+  if (query) {
+    const res = pool.filter(it => matchesQuery(it, query.toLowerCase()));
+    const where = { home: 'your library', movie: 'your movies', series: 'your series', anime: 'your anime' }[tab];
+    app.innerHTML = `<div class="rows flat"><div class="pagesub">Results for “${esc(query)}” in ${where}</div>${res.length ? `<div class="grid">${res.map(it => card(it)).join('')}</div>` : `<div class="empty">Nothing in ${where} matches. To find any movie or show and save it for later, search in <b>My List</b>.</div>`}</div>`;
+    return;
+  }
+
   if (!pool.length) {
     const what = { movie: 'movies', series: 'series', anime: 'anime' }[tab];
     app.innerHTML = `<div class="empty"><h2>No ${what} yet</h2>
@@ -144,7 +169,7 @@ function render() {
   }
 
   const cont = pool.filter(inProgress).sort((a, b) => resumeInfo(b).at - resumeInfo(a).at);
-  const mylist = state.list.map(byId).filter(i => i && pool.includes(i));
+  const mylist = pool.filter(i => inList(i) && !isWatched(i)).sort((a, b) => entryOf(b).addedAt - entryOf(a).addedAt);
   const recent = [...pool].sort((a, b) => b.added - a.added).slice(0, 20);
   const top = pool.filter(i => i.meta?.rating).sort((a, b) => b.meta.rating - a.meta.rating).slice(0, 20);
   const again = pool.filter(isWatched);
@@ -168,6 +193,138 @@ function render() {
   app.innerHTML = h;
 }
 
+// ---------- My List (Letterboxd-style: any movie or show, owned or not) ----------
+let listView = 'want';
+let remote = { query: '', results: null, error: null };
+
+function entryCard(e, owned) {
+  if (owned) return card(owned, false, '<span class="libtag">In library</span>');
+  const poster = e.posterUrl || (e.poster ? img(e.poster) : '');
+  const seen = !!e.seenAt, want = !!e.want;
+  return `<div class="card" data-remote="${e.key}" style="${poster ? `background-image:url('${poster}')` : 'background:' + gradient(e.title)}">
+    ${poster ? '' : `<div class="ph">${esc(e.title)}</div>`}
+    ${seen ? '<span class="tick">✓ Watched</span>' : ''}
+    <div class="hover"><b>${esc(e.title)}</b>${e.rating ? `<span>★ ${e.rating}</span> · ` : ''}${e.year || ''}${e.kind === 'tv' ? ' · Show' : ''}
+      <div class="quick"><button data-qwant="${e.key}" class="${want ? 'on' : ''}" title="${want ? 'Remove from Want to Watch' : 'Want to watch'}">${want ? ICON.check : ICON.plus}</button>
+      <button data-qseen="${e.key}" class="${seen ? 'on' : ''}" title="${seen ? 'Mark as not watched' : 'Mark as watched'}">${seen ? ICON.eyeOn : ICON.eye}</button></div></div></div>`;
+}
+
+function renderMyList() {
+  const app = $('#app');
+  const owned = ownedByKey();
+  const entries = Object.values(state.mylist);
+  // Want to watch: saved titles you haven't watched yet.
+  const want = entries.filter(e => e.want && !(owned.get(e.key) ? isWatched(owned.get(e.key)) : e.seenAt))
+    .sort((a, b) => b.addedAt - a.addedAt);
+  // Watched: titles marked watched + library titles you've finished.
+  const seenMap = new Map();
+  for (const e of entries) if (e.seenAt) seenMap.set(e.key, { e, at: e.seenAt });
+  for (const it of items) if (filesWatched(it)) {
+    const k = keyOf(it);
+    const at = Math.max(...videoIds(it).map(v => state.watched[v] || 0));
+    if (!seenMap.has(k) || seenMap.get(k).at < at) seenMap.set(k, { e: state.mylist[k] || entryFromItem(it), at });
+  }
+  const seen = [...seenMap.values()].sort((a, b) => b.at - a.at).map(x => x.e);
+
+  let h = `<div class="rows flat"><div class="listhead"><div class="pagetitle">My List</div>
+    <div class="seg"><button data-lv="want" class="${listView === 'want' && !query ? 'on' : ''}">Want to Watch <span>${want.length}</span></button><button data-lv="seen" class="${listView === 'seen' && !query ? 'on' : ''}">Watched <span>${seen.length}</span></button></div></div>`;
+
+  if (query) {
+    if (!settings.apiKey) h += '<div class="empty">Add your TMDB key in Settings to search all movies and shows.</div>';
+    else if (remote.query !== query) { h += '<div class="pagesub">Searching…</div>'; searchRemote(query); }
+    else if (remote.error) h += `<div class="empty">${esc(remote.error)}</div>`;
+    else if (!remote.results.length) h += `<div class="empty">No movies or shows found for “${esc(query)}”.</div>`;
+    else h += `<div class="pagesub">All movies & shows matching “${esc(query)}” — press <b>＋</b> to want to watch, <b>👁</b> if you've seen it</div>
+      <div class="grid">${remote.results.map(r => entryCard({ ...r, ...(state.mylist[r.key] || {}), posterUrl: r.posterUrl }, owned.get(r.key))).join('')}</div>`;
+  } else {
+    const list = listView === 'want' ? want : seen;
+    h += list.length ? `<div class="grid">${list.map(e => entryCard(e, owned.get(e.key))).join('')}</div>`
+      : `<div class="empty">${listView === 'want'
+        ? 'Nothing here yet. Use the search box above to find <b>any</b> movie or show — even ones you don\'t have — and press <b>＋</b> to save it.'
+        : 'Movies you finish in AnyFlix appear here automatically. You can also search for anything you\'ve watched elsewhere and mark it watched.'}</div>`;
+  }
+  app.innerHTML = h + '</div>';
+}
+
+let searchSeq = 0;
+async function searchRemote(q) {
+  const seq = ++searchSeq;
+  try {
+    const results = await window.api.remoteSearch(q);
+    if (seq !== searchSeq) return;
+    remote = { query: q, results, error: null };
+  } catch (e) {
+    if (seq !== searchSeq) return;
+    remote = { query: q, results: [], error: e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') };
+  }
+  if (tab === 'list' && query === q) renderMyList();
+}
+
+// Full entry for a TMDB title: saved one, or fetched (and cached) on demand.
+async function fullEntry(key) {
+  const saved = state.mylist[key];
+  if (saved && (saved.poster !== undefined || key.startsWith('local:'))) return saved;
+  const [kind, id] = key.split(':');
+  return window.api.remoteDetails(kind, +id);
+}
+
+let openRemoteKey = null;
+async function openRemote(key) {
+  const owned = ownedByKey().get(key);
+  if (owned) { openDetails(owned.id); return; }
+  openRemoteKey = key;
+  const hit = remote.results?.find(r => r.key === key);
+  if (!state.mylist[key]) {
+    $('#box').innerHTML = `<button class="x" data-close>✕</button><div class="top" style="${hit?.posterUrl ? '' : 'background:' + gradient(hit?.title || key)}"><div><h1>${esc(hit?.title || '')}</h1></div></div><div class="dbody"><div class="hint">Loading…</div></div>`;
+    $('#modal').classList.add('open');
+    document.body.classList.add('noscroll');
+  }
+  let e;
+  try { e = { ...(await fullEntry(key)), ...(state.mylist[key] || {}) }; }
+  catch (err) { $('#box .dbody').innerHTML = `<div class="err">${esc(err.message)}</div>`; return; }
+  if (openRemoteKey !== key) return;
+  const want = !!state.mylist[key]?.want, seen = !!state.mylist[key]?.seenAt;
+  $('#box').innerHTML = `<button class="x" data-close>✕</button>
+    <div class="top" style="background-image:url('${img(e.backdrop)}');${e.backdrop ? '' : 'background:' + gradient(e.title)}">
+      <div><h1>${esc(e.title)}</h1>
+      <div class="btns"><button class="btn ${want ? 'grey' : 'play'}" data-rwant="${key}">${want ? ICON.check + ' In Want to Watch' : ICON.plus + ' Want to Watch'}</button>
+        <button class="btn grey" data-rseen="${key}">${seen ? ICON.eyeOn + ' Watched' : ICON.eye + ' Mark as Watched'}</button></div></div></div>
+    <div class="dbody"><div>
+      <div class="meta">${e.rating ? `<span class="match">★ ${e.rating}</span>` : ''}<span>${e.year || ''}</span>${e.certification ? `<span class="badge">${esc(e.certification)}</span>` : ''}${e.kind === 'movie' && e.runtime ? `<span>${Math.floor(e.runtime / 60)}h ${e.runtime % 60}m</span>` : ''}${e.kind === 'tv' ? '<span class="badge">Show</span>' : ''}<span class="badge dim">Not in your library</span></div>
+      ${e.tagline ? `<div class="tagline" style="margin-top:14px">${esc(e.tagline)}</div>` : ''}
+      <p style="margin-top:${e.tagline ? 0 : 14}px">${esc(e.overview || '')}</p>
+      ${seen ? `<div class="hint" style="margin-top:14px">Watched ${new Date(e.seenAt).toLocaleDateString()}</div>` : ''}
+    </div>
+    <div class="side">
+      ${e.cast?.length ? `Cast: <span>${esc(e.cast.slice(0, 5).join(', '))}</span><br>` : ''}
+      ${e.director?.length ? `Director: <span>${esc(e.director.join(', '))}</span><br>` : ''}
+      ${e.creators?.length ? `Created by: <span>${esc(e.creators.join(', '))}</span><br>` : ''}
+      ${e.genres?.length ? `Genres: <span>${esc(e.genres.join(', '))}</span>` : ''}
+    </div></div>`;
+  $('#modal').classList.add('open');
+  document.body.classList.add('noscroll');
+}
+
+// Toggle want/watched for any key (owned or not).
+async function toggleWant(key) {
+  const owned = ownedByKey().get(key);
+  const base = owned ? entryFromItem(owned) : await fullEntry(key);
+  await updateEntry(base, { want: !state.mylist[key]?.want });
+}
+async function toggleSeen(key) {
+  const owned = ownedByKey().get(key);
+  if (owned) {
+    const on = !isWatched(owned);
+    state = { ...(await window.api.setWatched(videoIds(owned), on)), mylist: state.mylist };
+    if (on && state.mylist[key]) await updateEntry(state.mylist[key], { seenAt: Date.now(), want: false });
+    else if (!on && state.mylist[key]) await updateEntry(state.mylist[key], { seenAt: null });
+    return;
+  }
+  const base = await fullEntry(key);
+  const seen = !!state.mylist[key]?.seenAt;
+  await updateEntry(base, seen ? { seenAt: null } : { seenAt: Date.now(), want: false });
+}
+
 function emptyLibrary() {
   return `<div class="empty"><h2>Welcome to AnyFlix</h2>
     Open <b>Settings ⚙</b> to add your movie folders and your free TMDB key (for posters and descriptions), then press <b>Scan library</b>.</div>`;
@@ -182,8 +339,9 @@ async function openDetails(id) {
   openId = id;
   const m = it.meta || {};
   const r = resumeInfo(it);
-  const inList = state.list.includes(id);
+  const listed = inList(it);
   const watched = isWatched(it);
+  const key = keyOf(it);
   let playLabel = r.t > 30 ? 'Resume' : 'Play';
   if (r.ep) playLabel += ` ${epLabel(r.ep)}`;
 
@@ -209,9 +367,9 @@ async function openDetails(id) {
   $('#box').innerHTML = `<button class="x" data-close>✕</button>
     <div class="top" style="background-image:url('${img(m.backdrop)}');${m.backdrop ? '' : 'background:' + gradient(T(it))}">
       <div><h1>${esc(T(it))}</h1>
-      <div class="btns"><button class="btn play" data-play="${id}">▶ ${playLabel}</button>
-        <button class="btn round" data-list="${id}" title="${inList ? 'Remove from My List' : 'Add to My List'}">${inList ? '✓' : '＋'}</button>
-        <button class="btn round" data-watched="${id}" title="${watched ? 'Mark as unwatched' : 'Mark as watched'}">${watched ? '👁' : '◉'}</button></div></div></div>
+      <div class="btns"><button class="btn play" data-play="${id}">${ICON.play} ${playLabel}</button>
+        <button class="btn round" data-list="${key}" data-item="${id}" title="${listed ? 'Remove from Want to Watch' : 'Add to Want to Watch'}">${listed ? ICON.check : ICON.plus}</button>
+        <button class="btn round ${watched ? 'on' : ''}" data-watched="${key}" data-item="${id}" title="${watched ? 'Mark as not watched' : 'Mark as watched'}">${watched ? ICON.eyeOn : ICON.eye}</button></div></div></div>
     <div class="dbody"><div>
       <div class="meta">${m.rating ? `<span class="match">★ ${m.rating}</span>` : ''}<span>${Y(it)}</span>${m.certification ? `<span class="badge">${esc(m.certification)}</span>` : ''}${it.kind === 'movie' && m.runtime ? `<span>${Math.floor(m.runtime / 60)}h ${m.runtime % 60}m</span>` : ''}${it.kind === 'series' ? `<span>${it.episodes.length} episodes</span>` : ''}${quality(it).map(q => `<span class="badge">${q}</span>`).join('')}${watched ? '<span class="badge" style="border-color:var(--green);color:var(--green)">Watched</span>' : ''}</div>
       ${m.tagline ? `<div class="tagline" style="margin-top:14px">${esc(m.tagline)}</div>` : ''}
@@ -381,6 +539,7 @@ async function play(itemId, episodeId) {
   $('#subs').innerHTML = '';
   $('#player').classList.add('open');
   document.body.classList.add('noscroll');
+  window.api.setFullscreen(true);
   spinner(true);
   wake();
 
@@ -470,7 +629,7 @@ function closePlayer() {
   video.removeAttribute('src');
   video.load();
   window.api.stopTranscode();
-  if (document.fullscreenElement) document.exitFullscreen();
+  window.api.setFullscreen(false);
   const id = P.item?.id;
   P.videoId = null;
   $('#player').classList.remove('open');
@@ -600,8 +759,9 @@ function applySubStyle() {
   $('#subs').style.setProperty('--subsize', state.subSize || 1);
   $('#subs').classList.toggle('boxed', !!state.subBox);
 }
+window.api.onFullscreen(on => { isFull = on; });
 function toggleFullscreen() {
-  if (document.fullscreenElement) document.exitFullscreen(); else $('#player').requestFullscreen();
+  window.api.setFullscreen(!isFull);
 }
 
 $('#pMenu').addEventListener('click', async e => {
@@ -670,7 +830,7 @@ document.addEventListener('keydown', e => {
     selectSub(next); showMsg('Subtitles: ' + next, 1500);
   }
   else if (k === 'n') $('#pNext').click();
-  else if (k === 'escape') { if ($('#pMenu').classList.contains('open')) $('#pMenu').classList.remove('open'); else if (!document.fullscreenElement) closePlayer(); }
+  else if (k === 'escape') { if ($('#pMenu').classList.contains('open')) $('#pMenu').classList.remove('open'); else if (isFull) window.api.setFullscreen(false); else closePlayer(); }
   else return;
   wake();
 });
@@ -681,6 +841,7 @@ document.addEventListener('click', async e => {
   const tabEl = t.closest('[data-tab]');
   if (tabEl) {
     tab = tabEl.dataset.tab; query = ''; $('#q').value = '';
+    $('#q').placeholder = { home: 'Search your library', movie: 'Search your movies', series: 'Search your series', anime: 'Search your anime', list: 'Search any movie or show to add' }[tab];
     document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a === tabEl));
     render(); window.scrollTo(0, 0); return;
   }
@@ -688,14 +849,21 @@ document.addEventListener('click', async e => {
   if (scrollBtn) { const tr = scrollBtn.parentElement.querySelector('.track'); tr.scrollBy({ left: +scrollBtn.dataset.scroll * tr.clientWidth * 0.85 }); return; }
   const pl = t.closest('[data-play]'); if (pl) { play(pl.dataset.play); return; }
   const pe = t.closest('#box [data-playep]'); if (pe) { play(pe.dataset.playep, pe.dataset.ep); return; }
+  const lv = t.closest('[data-lv]');
+  if (lv) { listView = lv.dataset.lv; query = ''; $('#q').value = ''; render(); return; }
+  const busy = async (el, fn) => { el.disabled = true; try { await fn(); } catch (err) { toast(esc(err.message), null, 5000); } el.disabled = false; };
+  // quick buttons on My List / search cards
+  const qw = t.closest('[data-qwant]'); if (qw) { await busy(qw, () => toggleWant(qw.dataset.qwant)); render(); return; }
+  const qs = t.closest('[data-qseen]'); if (qs) { await busy(qs, () => toggleSeen(qs.dataset.qseen)); render(); return; }
+  // buttons in the details of a title you don't own
+  const rw = t.closest('[data-rwant]'); if (rw) { await busy(rw, () => toggleWant(rw.dataset.rwant)); openRemote(rw.dataset.rwant); render(); return; }
+  const rs = t.closest('[data-rseen]'); if (rs) { await busy(rs, () => toggleSeen(rs.dataset.rseen)); openRemote(rs.dataset.rseen); render(); return; }
+  const rc = t.closest('[data-remote]'); if (rc) { openRemote(rc.dataset.remote); return; }
+  // buttons in the details of a title you own
   const li = t.closest('[data-list]');
-  if (li) { state.list = await window.api.toggleList(li.dataset.list); openDetails(li.dataset.list); render(); return; }
+  if (li) { await busy(li, () => toggleWant(li.dataset.list)); openDetails(li.dataset.item); render(); return; }
   const w = t.closest('[data-watched]');
-  if (w) {
-    const it = byId(w.dataset.watched);
-    state = await window.api.setWatched(videoIds(it), !isWatched(it));
-    openDetails(it.id); render(); return;
-  }
+  if (w) { await busy(w, () => toggleSeen(w.dataset.watched)); openDetails(w.dataset.item); render(); return; }
   const fx = t.closest('[data-fix]'); if (fx) { openFix(fx.dataset.fix); return; }
   const fo = t.closest('[data-folder]'); if (fo) { window.api.showInFolder(fo.dataset.folder); return; }
   const op = t.closest('[data-open]');
@@ -724,7 +892,7 @@ document.addEventListener('change', async e => {
 });
 
 let qTimer;
-$('#q').addEventListener('input', e => { clearTimeout(qTimer); qTimer = setTimeout(() => { query = e.target.value.trim(); render(); window.scrollTo(0, 0); }, 150); });
+$('#q').addEventListener('input', e => { clearTimeout(qTimer); qTimer = setTimeout(() => { query = e.target.value.trim(); render(); window.scrollTo(0, 0); }, tab === 'list' ? 350 : 150); });
 window.addEventListener('scroll', () => $('#nav').classList.toggle('solid', window.scrollY > 30));
 
 // ---------- start ----------

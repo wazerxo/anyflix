@@ -53,6 +53,27 @@ function makeClient(key, imgDir) {
     }));
   }
 
+  // Search every movie and show on TMDB (for My List).
+  async function searchAll(query) {
+    const res = await get('/search/multi', { query, include_adult: 'false' });
+    return res.results
+      .filter(r => (r.media_type === 'movie' || r.media_type === 'tv') && (r.poster_path || r.vote_count > 20))
+      .slice(0, 30)
+      .map(r => ({
+        key: `${r.media_type}:${r.id}`, tmdbId: r.id, kind: r.media_type,
+        title: r.title || r.name, year: +((r.release_date || r.first_air_date || '').slice(0, 4)) || null,
+        overview: r.overview, rating: r.vote_average ? +r.vote_average.toFixed(1) : null,
+        posterUrl: r.poster_path ? IMG + 'w342' + r.poster_path : null,
+      }));
+  }
+
+  // Full info for any movie/show (kind 'movie' | 'tv'), images saved locally so My List works offline.
+  async function entry(kind, tmdbId) {
+    const m = await details({ kind: kind === 'tv' ? 'series' : 'movie', episodes: [], year: null }, tmdbId);
+    delete m.seasons;
+    return { key: `${kind}:${tmdbId}`, kind, ...m };
+  }
+
   // Returns the metadata record for one library item.
   async function details(item, tmdbId) {
     const isTv = item.kind === 'series';
@@ -94,7 +115,7 @@ function makeClient(key, imgDir) {
     return meta;
   }
 
-  return { test, search, details };
+  return { test, search, details, searchAll, entry };
 }
 
 function certification(d, isTv) {

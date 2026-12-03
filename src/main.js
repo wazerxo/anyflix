@@ -18,7 +18,7 @@ protocol.registerSchemesAsPrivileged([
 // ---------- storage ----------
 // The app used to be called MyFlix: move its saved data (API key, history, My List) over once.
 const OLD_DATA = path.join(app.getPath('appData'), 'MyFlix');
-const NEW_DATA = path.join(app.getPath('appData'), 'AnyFlix');
+const NEW_DATA = process.env.ANYFLIX_DATA || path.join(app.getPath('appData'), 'AnyFlix'); // env override is for testing
 if (!fs.existsSync(NEW_DATA) && fs.existsSync(OLD_DATA)) {
   try { fs.cpSync(OLD_DATA, NEW_DATA, { recursive: true }); } catch (e) { console.error('Data migration failed', e); }
 }
@@ -47,7 +47,21 @@ let meta = load('meta.json', {});
 let overrides = load('overrides.json', {});
 let state = load('state.json', { progress: {}, list: [], watched: {}, subPref: {}, extraSubs: {}, volume: 1 });
 for (const k of ['progress', 'watched', 'subPref', 'extraSubs']) state[k] ||= {};
-state.list ||= [];
+
+// My List (Letterboxd-style): any movie/show, owned or not.
+// state.mylist[key] = { key: 'movie:603' | 'tv:1396' | 'local:<itemId>', title, poster, ..., want, seenAt, addedAt }
+if (!state.mylist) {
+  state.mylist = {};
+  for (const id of state.list || []) { // migrate the old "My List" (library item ids)
+    const it = library.find(x => x.id === id);
+    if (!it) continue;
+    const m = meta[id];
+    const key = m?.tmdbId ? `${it.kind === 'series' ? 'tv' : 'movie'}:${m.tmdbId}` : `local:${id}`;
+    state.mylist[key] = { ...(m || {}), key, kind: it.kind === 'series' ? 'tv' : 'movie', title: m?.title || it.title, year: m?.year || it.year, want: true, seenAt: null, addedAt: Date.now() };
+  }
+  delete state.list;
+  save('state.json', state);
+}
 
 let videos = new Map(); // videoId -> { file, item, sharedFolder }
 function indexVideos() {
@@ -291,12 +305,18 @@ function setupIpc() {
     save('state.json', state);
     return state;
   });
-  ipcMain.handle('list:toggle', (_e, itemId) => {
-    const i = state.list.indexOf(itemId);
-    if (i >= 0) state.list.splice(i, 1); else state.list.unshift(itemId);
+  ipcMain.handle('mylist:put', (_e, entry) => {
+    state.mylist[entry.key] = entry;
     save('state.json', state);
-    return state.list;
+    return state.mylist;
   });
+  ipcMain.handle('mylist:remove', (_e, key) => {
+    delete state.mylist[key];
+    save('state.json', state);
+    return state.mylist;
+  });
+  ipcMain.handle('remote:search', (_e, query) => makeClient(settings.apiKey, IMG_DIR).searchAll(query));
+  ipcMain.handle('remote:details', (_e, kind, tmdbId) => makeClient(settings.apiKey, IMG_DIR).entry(kind, tmdbId));
   ipcMain.handle('pref:set', (_e, key, value) => { state[key] = value; save('state.json', state); });
   ipcMain.handle('subPref:set', (_e, itemId, label) => { state.subPref[itemId] = label; save('state.json', state); });
 
