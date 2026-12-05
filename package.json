@@ -1,6 +1,6 @@
 {
   "name": "anyflix",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Netflix-style player for your own movie, series and anime folders",
   "main": "src/main.js",
   "private": true,
@@ -24,7 +24,12 @@
       "node_modules/ffmpeg-static/**"
     ],
     "publish": [
-      { "provider": "github", "owner": "wazerxo", "repo": "anyflix", "releaseType": "release" }
+      {
+        "provider": "github",
+        "owner": "wazerxo",
+        "repo": "anyflix",
+        "releaseType": "release"
+      }
     ],
     "win": {
       "target": "nsis",
