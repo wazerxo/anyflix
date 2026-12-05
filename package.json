@@ -1,6 +1,6 @@
 {
   "name": "anyflix",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Netflix-style player for your own movie, series and anime folders",
   "main": "src/main.js",
   "private": true,
