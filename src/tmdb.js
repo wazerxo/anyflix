@@ -80,7 +80,7 @@ function makeClient(key, imgDir) {
     const isTv = item.kind === 'series';
     if (!tmdbId) {
       const hits = await search(item.kind, item.title, item.year);
-      if (!hits.length) return { notFound: true };
+      if (!hits.length) return { notFound: true, fetchedAt: Date.now() }; // retried once a day
       tmdbId = hits[0].tmdbId;
     }
     const d = await get(`/${isTv ? 'tv' : 'movie'}/${tmdbId}`, { append_to_response: 'credits,content_ratings,release_dates' });
@@ -102,6 +102,7 @@ function makeClient(key, imgDir) {
     if (isTv) {
       meta.seasons = {};
       const seasonNums = [...new Set(item.episodes.map(e => e.season))];
+      meta.triedSeasons = seasonNums; // a season asked for but missing on TMDB isn't asked again every scan
       for (const n of seasonNums) {
         try {
           const s = await get(`/tv/${tmdbId}/season/${n}`);

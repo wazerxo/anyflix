@@ -235,20 +235,26 @@ function runScan(opts = {}) {
 }
 
 // A series needs fetching again when:
-//  - a whole season on disk is unknown, or
-//  - an episode on disk is listed by TMDB but was fetched before we had the file (no still yet), or
-//  - an episode on disk isn't listed by TMDB at all (not aired when fetched): retried once a day.
+//  - a season on disk was never asked for (new season folder), or
+//  - an episode on disk is listed by TMDB but was fetched before we had the file (no still yet).
+// Things TMDB didn't have last time are retried at most once a day, not on every launch:
+//  - the show itself wasn't found, a season TMDB doesn't list (local "Specials"), an episode not aired yet.
 function seriesNeedsFetch(it, m) {
-  if (!m.seasons) return true;
-  let unlisted = false;
+  const dayPassed = Date.now() - (m.fetchedAt || 0) > 24 * 3600e3;
+  if (m.notFound || !m.seasons) return dayPassed;
+  let retryLater = false;
   for (const e of it.episodes) {
     const s = m.seasons[e.season];
-    if (!s) return true;
+    if (!s) {
+      if (!(m.triedSeasons || []).includes(e.season)) return true; // new season: fetch now
+      retryLater = true;
+      continue;
+    }
     const info = s.episodes?.[e.episode];
     if (info && !info.fetched) return true;
-    if (!info) unlisted = true;
+    if (!info) retryLater = true;
   }
-  return unlisted && Date.now() - (m.fetchedAt || 0) > 24 * 3600e3;
+  return retryLater && dayPassed;
 }
 
 async function doScan({ refetch = false } = {}) {

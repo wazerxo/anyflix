@@ -41,7 +41,7 @@ function parseName(raw) {
   if (m && m[1].trim()) return { title: cleanTitle(m[1]), year: +m[2] };
   // "Title.2010.1080p": the release year is the LAST year before the release tags, so years that
   // belong to the title stay in it ("Blade.Runner.2049.2017", "Wonder.Woman.1984.2020", "2001.A.Space.Odyssey.1968").
-  const tag = s.replace(/[._]+/g, ' ').match(RELEASE_TAG);
+  const tag = s.replace(/[._]/g, ' ').match(RELEASE_TAG); // one-for-one, so tag.index fits s
   const head = tag && tag.index > 0 ? s.slice(0, tag.index) : s;
   let best = null;
   for (const y of head.matchAll(/[\s._\[(-]+((?:19|20)\d{2})(?=[\s._\])-]|$)/g)) {
