@@ -32,14 +32,30 @@ const SUB_EXT = /\.(srt|vtt|ass|ssa)$/i;
 const EP_CODE = /s(\d{1,2})[ ._-]*e(\d{1,3})|(?:^|[^0-9])(\d{1,2})x(\d{2,3})(?:[^0-9]|$)/i;
 const epCode = n => { const m = n.match(EP_CODE); return m ? `${+(m[1] || m[3])}x${+(m[2] || m[4])}` : null; };
 const LANG_WORDS = new RegExp(`(\\s(${Object.keys(LANGS).join('|')}|forced|sdh|hi|cc))+$`);
-const stem = n => n.toLowerCase().replace(/\.(srt|vtt|ass|ssa|zip|mkv|mp4|m4v|avi)$/, '').replace(/[^a-z0-9]+/g, ' ').trim();
-// "Breaking.Bad.S01E01.1080p.mkv" matches "Breaking.Bad.S01E01.srt", "S01E01.English.srt", entries in "Breaking.Bad.S01.zip".
-// Without an episode code, names must match word-for-word at the start ("Show - 1" never matches "Show - 10").
+// Lower-case words of a name in any script (Arabic, Japanese, accents...), without the extension
+// and without "[Group]" / "{tags}" (release groups are often missing from the subtitle's name).
+const stem = n => n.toLowerCase()
+  .replace(/\.(srt|vtt|ass|ssa|zip|mkv|mp4|m4v|avi)$/, '')
+  .replace(/\[[^\]]*\]|\{[^}]*\}/g, ' ')
+  .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+// One name starts with the other, word for word ("show" ~ "show 1080p", but "show 1" !~ "show 10").
+const sameStart = (a, b) => a === b || a.startsWith(b + ' ') || b.startsWith(a + ' ');
+// "Breaking.Bad.S01E01.1080p.mkv" matches "Breaking.Bad.S01E01.srt", "S01E01.English.srt", entries in "Breaking.Bad.S01.zip",
+// but not "Better.Call.Saul.S01E01.srt" from another show in the same folder.
+// Without an episode code, names must match word-for-word at the start.
 function belongsTo(subName, videoBase) {
   const vc = epCode(videoBase);
-  if (vc) return epCode(subName) === vc;
+  if (vc) {
+    const sm = subName.match(EP_CODE);
+    if (!sm || epCode(subName) !== vc) return false;
+    const subShow = stem(subName.slice(0, sm.index));
+    if (!subShow) return true; // "S01E01.English.srt": no show name to compare
+    const vm = videoBase.match(EP_CODE);
+    const vidShow = stem(videoBase.slice(0, vm.index));
+    return !vidShow || sameStart(vidShow, subShow);
+  }
   const v = stem(videoBase), s = stem(subName).replace(LANG_WORDS, '');
-  return !!s && (v === s || v.startsWith(s + ' ') || s.startsWith(v + ' '));
+  return !!s && sameStart(v, s);
 }
 
 // Release-group adverts ("Downloaded from YTS.MX") are a handful of lines with a link. Short forced

@@ -280,8 +280,9 @@ function subsFor(videoId) {
     const name = path.basename(f);
     const lang = subtitles.guessLang(name);
     // Unique label, otherwise two added English files would both be "English (added)".
-    let label = (lang || name.replace(/\.(srt|vtt)$/i, '')) + ' (added)';
-    for (let n = 2; found.some(s => s.label === label); n++) label = `${lang || name.replace(/\.(srt|vtt)$/i, '')} ${n} (added)`;
+    const base = lang || name.replace(/\.(srt|vtt|ass|ssa)$/i, '');
+    let label = base + ' (added)';
+    for (let n = 2; found.some(s => s.label === label); n++) label = `${base} ${n} (added)`;
     found.push({ kind: 'file', file: f, name, lang, label });
   }
   subsCache.set(videoId, { sig, list: found, at: Date.now() });
@@ -388,7 +389,8 @@ function setupIpc() {
     if (oldKey !== newKey && state.mylist[oldKey]) {
       const { want, seenAt, addedAt } = state.mylist[oldKey];
       const keep = state.mylist[newKey] || {};
-      state.mylist[newKey] = { ...m, ...keep, key: newKey, kind: it.kind === 'series' ? 'tv' : 'movie', want: want || !!keep.want, seenAt: seenAt || keep.seenAt || null, addedAt: keep.addedAt || addedAt };
+      const { seasons, ...info } = m; // episode lists belong to the library item, not My List
+      state.mylist[newKey] = { ...info, ...keep, key: newKey, kind: it.kind === 'series' ? 'tv' : 'movie', want: want || !!keep.want, seenAt: seenAt || keep.seenAt || null, addedAt: keep.addedAt || addedAt };
       delete state.mylist[oldKey];
       save('state.json', state);
     }

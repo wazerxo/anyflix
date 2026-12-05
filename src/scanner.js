@@ -9,8 +9,11 @@ const EPISODE = /(?:^|[^a-z0-9])s(\d{1,2})[ ._-]*e(\d{1,3})|(?:^|[^0-9])(\d{1,2}
 // Anime-style numbering, only trusted in folders marked Series/Anime:
 //   "[Group] Show - 05 [1080p]", "Show - 05 - Episode Title", "Show - E05", "Show EP05", "Show Episode 5", "Show #05"
 // A bare number after the title ("Akira 1988", "Mob Psycho 100") is NOT an episode.
+// Tested on the name with "_" turned into spaces ("[Group]_Show_-_05_[1080p]").
+// A number followed by ".<digit>" is a decimal title ("Evangelion - 2.22"), not an episode,
+// unless what follows is a resolution ("Show - 05.1080p").
 const ANIME_EP = [
-  /\s-\s+(?:e|ep|episode)?\.?\s*(\d{1,4})(?:v\d)?(?=$|[\s\[(.,_-])/i,
+  /\s-\s+(?:e|ep|episode)?\.?\s*(\d{1,4})(?:v\d)?(?=$|[\s\[(,_-]|\.(?!\d)|\.\d{3,4}p\b)/i,
   /(?:^|[\s._\[-])(?:ep|episode)[\s._-]*(\d{1,4})(?:v\d)?(?=$|\D)/i,
   /(?:^|[\s._])#(\d{1,4})(?=$|\D)/,
 ];
@@ -58,17 +61,18 @@ function episodeInfo(file, forceSeries) {
   let m = name.match(EPISODE);
   if (m) return { season: +(m[1] || m[3]), episode: +(m[2] || m[4]), prefix: name.slice(0, m.index) };
   if (!forceSeries) return null;
-  const bare = name.replace(VIDEO_EXT, '');
+  const bare = name.replace(VIDEO_EXT, '').replace(/_/g, ' ');
   for (const re of ANIME_EP) {
     m = bare.match(re);
     if (!m) continue;
     const n = +m[1];
     if (m[1].length === 4 && n >= 1900 && n <= 2099) continue; // a year, not an episode
-    const prefix = bare.slice(0, m.index);
+    // Release-group tags are dropped first, so "[S2-Subs] Show S2 - 01" finds the season after "Show".
+    const prefix = bare.slice(0, m.index).replace(/\[[^\]]*\]/g, ' ').replace(/\s{2,}/g, ' ').trim();
     const dirSeason = seasonOfDir(path.basename(path.dirname(file)));
-    const sm = prefix.replace(/\[[^\]]*\]/g, ' ').match(SEASON_IN_NAME);
+    const sm = prefix.match(SEASON_IN_NAME);
     const season = dirSeason ?? (sm ? +(sm[1] || sm[2] || sm[3]) : 1);
-    return { season, episode: n, prefix: sm ? prefix.slice(0, prefix.indexOf(sm[0])) : prefix };
+    return { season, episode: n, prefix: sm ? prefix.slice(0, sm.index) : prefix };
   }
   return null;
 }

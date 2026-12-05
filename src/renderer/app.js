@@ -650,12 +650,13 @@ async function scan(opts = {}) {
   toast(settings.apiKey ? `Library ready: ${items.length} titles${missing ? ` (${missing} without info — use “Fix info”)` : ''}` : `Found ${items.length} titles. Add a TMDB key in Settings for posters.`, null, 6000);
 }
 window.api.onScan(p => {
-  if (p.phase === 'meta') toast(`Getting posters & info… ${p.done}/${p.total}<br><small style="color:#aaa">${esc(p.title)}</small>`, p.done / p.total);
+  if (p.phase === 'meta') { toast(`Getting posters & info… ${p.done}/${p.total}<br><small style="color:#aaa">${esc(p.title)}</small>`, p.done / p.total); scanToast = true; }
   if (p.phase === 'error') { scanError = p.message; toast(esc(p.message), null, 10000); }
 });
 
-let toastTimer;
+let toastTimer, scanToast = false; // scanToast: the toast on screen is scan progress
 function toast(html, progress = null, hideAfter = 0) {
+  scanToast = false;
   const t = $('#toast');
   t.innerHTML = html + (progress !== null ? `<div class="pbar"><i style="width:${Math.round(progress * 100)}%"></i></div>` : '');
   t.classList.add('show');
@@ -683,7 +684,11 @@ const P = {
   saveTimer: null, idleTimer: null, nextTimer: null,
 };
 const pos = () => P.mode === 'direct' ? video.currentTime : P.offset + video.currentTime;
-const dur = () => P.mode === 'direct' ? (video.duration || P.duration) : P.duration;
+// video.duration can be NaN (not loaded yet) or Infinity (some streams): fall back to ffmpeg's number.
+const dur = () => {
+  const d = P.mode === 'direct' && isFinite(video.duration) && video.duration > 0 ? video.duration : P.duration;
+  return isFinite(d) ? d : 0;
+};
 
 async function play(itemId, episodeId) {
   const it = byId(itemId);
@@ -731,15 +736,23 @@ async function play(itemId, episodeId) {
   P.saveTimer = setInterval(saveProgress, 5000);
 }
 
-const PLAYABLE_AUDIO = /^(aac|mp3|mp2|opus|vorbis|flac|pcm_\w+|alac)$/;
+// Audio codecs Chromium decodes itself (no ALAC, AC-3, DTS, TrueHD).
+const PLAYABLE_AUDIO = /^(aac|mp3|mp2|opus|vorbis|flac|pcm_\w+)$/;
 
 let sourceToken = 0;
 function setSource(mode, at) {
   P.mode = mode;
   const token = ++sourceToken; // stale "jump to resume point" handlers check this
+  P.pendingStart = null;
   if (mode === 'direct') {
+    // Until the jump to the resume point happens, currentTime is near 0: remember where we meant to be.
+    if (at) P.pendingStart = at;
     video.src = `media://video/${P.videoId}`;
-    video.addEventListener('loadedmetadata', () => { if (at && token === sourceToken && P.mode === 'direct') video.currentTime = at; }, { once: true });
+    video.addEventListener('loadedmetadata', () => {
+      if (!at || token !== sourceToken || P.mode !== 'direct') return;
+      video.currentTime = at;
+      P.pendingStart = null;
+    }, { once: true });
   } else {
     P.offset = Math.max(0, at);
     video.src = `media://transcode/${P.videoId}?start=${P.offset.toFixed(2)}`;
@@ -750,7 +763,7 @@ function setSource(mode, at) {
 // If Chromium can't decode the file (no picture, an error, or audio it can't play), switch to ffmpeg conversion.
 function fallbackToTranscode(reason = 'it can’t play directly') {
   if (P.mode !== 'direct' || !P.videoId) return;
-  const at = video.currentTime || (state.progress[P.videoId]?.t > 30 && !state.watched[P.videoId] ? state.progress[P.videoId].t - 3 : 0);
+  const at = P.pendingStart ?? video.currentTime;
   showMsg(`Converting this file on the fly because ${reason} (seeking may take a second).`, 6000);
   setSource('transcode', at);
 }
@@ -845,14 +858,20 @@ function onEnded() {
 }
 
 // subtitles
+let subToken = 0;
 async function selectSub(label, remember = true) {
+  const token = ++subToken, videoId = P.videoId;
   P.subLabel = label;
   P.cues = []; P.lastCue = -1;
   $('#subs').innerHTML = '';
   if (label !== 'Off') {
     const s = P.subs.find(x => x.label === label);
-    if (s) P.cues = await window.api.subsLoad(P.videoId, s.idx);
-    else P.subLabel = 'Off';
+    if (s) {
+      const cues = await window.api.subsLoad(videoId, s.idx);
+      // Another subtitle was picked (S pressed again) or another episode started meanwhile.
+      if (token !== subToken || P.videoId !== videoId) return;
+      P.cues = cues; P.lastCue = -1;
+    } else P.subLabel = 'Off';
   }
   if (remember) {
     state.subPref[P.item.id] = P.subLabel;
@@ -1004,7 +1023,11 @@ $('#player').addEventListener('mousemove', wake);
 
 document.addEventListener('keydown', e => {
   if (!$('#player').classList.contains('open')) {
-    if (e.key === 'Escape') { if ($('#smodal').classList.contains('open')) $('#smodal').classList.remove('open'); else closeModal(); }
+    if (e.key === 'Escape') {
+      if ($('#umodal').classList.contains('open')) closeUpdate(); // same as "Remind Me Later"
+      else if ($('#smodal').classList.contains('open')) $('#smodal').classList.remove('open');
+      else closeModal();
+    }
     if (e.key === '/' && document.activeElement.tagName !== 'INPUT') { e.preventDefault(); $('#q').focus(); }
     return;
   }
@@ -1012,8 +1035,8 @@ document.addEventListener('keydown', e => {
   if (k === ' ' || k === 'k') { e.preventDefault(); togglePlay(); }
   else if (k === 'arrowleft' || k === 'j') seekTo(pos() - 10);
   else if (k === 'arrowright' || k === 'l') seekTo(pos() + 10);
-  else if (k === 'arrowup') { e.preventDefault(); video.volume = Math.min(1, video.volume + .05); }
-  else if (k === 'arrowdown') { e.preventDefault(); video.volume = Math.max(0, video.volume - .05); }
+  else if (k === 'arrowup') { e.preventDefault(); video.muted = false; video.volume = Math.min(1, video.volume + .05); }
+  else if (k === 'arrowdown') { e.preventDefault(); video.muted = false; video.volume = Math.max(0, video.volume - .05); }
   else if (k === 'f') toggleFullscreen();
   else if (k === 'm') video.muted = !video.muted;
   else if (k === 's') {
@@ -1102,6 +1125,11 @@ window.addEventListener('scroll', () => $('#nav').classList.toggle('solid', wind
     scan();
   } else {
     // Pick up newly added files quietly in the background.
-    window.api.scan().then(lib => { items = lib; render(); $('#toast').classList.remove('show'); });
+    // Only the scan's own progress toast is hidden; an update notice or an error stays.
+    scanError = null;
+    window.api.scan().then(lib => {
+      items = lib; render();
+      if (scanToast) $('#toast').classList.remove('show');
+    });
   }
 })();
