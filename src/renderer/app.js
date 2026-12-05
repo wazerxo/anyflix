@@ -202,9 +202,8 @@ function matchesQuery(it, q) {
 function render() {
   const app = $('#app');
   const sorted = [...items].sort((a, b) => T(a).localeCompare(T(b)));
+  if (tab === 'list') { renderMyList(); return; } // works without any local files
   if (!items.length) { app.innerHTML = emptyLibrary(); return; }
-
-  if (tab === 'list') { renderMyList(); return; }
 
   const pool = tab === 'home' ? sorted : sorted.filter(i => i.category === tab);
 
@@ -409,6 +408,7 @@ async function openDetails(id) {
   let subHtml = '';
   if (it.kind === 'movie') {
     const subs = await window.api.subsList(it.id);
+    if (openId !== id) return; // closed (or another title opened) while we were looking
     const pref = currentSubPref(it, subs);
     subHtml = `<div class="subpick">💬 Subtitles
       <select id="dSub" data-item="${id}"><option value="Off">Off</option>${subs.map(s => `<option ${s.label === pref ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}<option value="__add">＋ Add subtitle file…</option></select>
@@ -463,6 +463,7 @@ function closeModal() {
   $('#modal').classList.remove('open');
   document.body.classList.remove('noscroll');
   openId = null;
+  openRemoteKey = null; // a slow TMDB reply must not reopen it
 }
 
 // ---------- fix match ----------
@@ -487,7 +488,10 @@ async function openFix(id) {
     const el = e.target.closest('[data-apply]');
     if (!el) return;
     $('#fixList').innerHTML = '<div class="hint">Downloading info…</div>';
-    items = await window.api.tmdbApply(id, +el.dataset.apply);
+    try {
+      const r = await window.api.tmdbApply(id, +el.dataset.apply);
+      items = r.library; state.mylist = r.mylist;
+    } catch (err) { $('#fixList').innerHTML = `<div class="err">${esc(err.message)}</div>`; return; }
     $('#smodal').classList.remove('open');
     render();
     openDetails(id);
@@ -635,16 +639,19 @@ window.api.onUpdateAvailable(u => {
 });
 
 // ---------- scanning ----------
+let scanError = null;
 async function scan(opts = {}) {
+  scanError = null;
   toast('Scanning your folders…', 0);
   items = await window.api.scan(opts);
   render();
+  if (scanError) { toast(esc(scanError), null, 10000); return; } // e.g. TMDB rejected the key: don't hide that
   const missing = items.filter(i => !i.meta).length;
   toast(settings.apiKey ? `Library ready: ${items.length} titles${missing ? ` (${missing} without info — use “Fix info”)` : ''}` : `Found ${items.length} titles. Add a TMDB key in Settings for posters.`, null, 6000);
 }
 window.api.onScan(p => {
   if (p.phase === 'meta') toast(`Getting posters & info… ${p.done}/${p.total}<br><small style="color:#aaa">${esc(p.title)}</small>`, p.done / p.total);
-  if (p.phase === 'error') toast(esc(p.message), null, 8000);
+  if (p.phase === 'error') { scanError = p.message; toast(esc(p.message), null, 10000); }
 });
 
 let toastTimer;
@@ -706,20 +713,33 @@ async function play(itemId, episodeId) {
   video.muted = !!state.muted;
   setSource('direct', startAt);
 
+  // Duration + codecs. Chromium plays H.264/HEVC video fine but has no decoder for
+  // AC-3 / E-AC-3 / DTS / TrueHD audio: such files would play silently, so convert them.
+  window.api.probe(videoId).then(info => {
+    if (!info || P.videoId !== videoId) return;
+    P.duration = info.duration;
+    const codec = (info.audio[0]?.desc || '').split(/[\s,(]/)[0].toLowerCase();
+    if (codec && !PLAYABLE_AUDIO.test(codec) && P.mode === 'direct') fallbackToTranscode(`its ${codec.toUpperCase()} audio can't play directly`);
+  });
+
   // Subtitles
   P.subs = await window.api.subsList(videoId);
+  if (P.videoId !== videoId) return; // switched to another video meanwhile
   await selectSub(currentSubPref(it, P.subs), false);
-  window.api.probe(videoId).then(info => { if (info && P.videoId === videoId) P.duration = info.duration; });
 
   clearInterval(P.saveTimer);
   P.saveTimer = setInterval(saveProgress, 5000);
 }
 
+const PLAYABLE_AUDIO = /^(aac|mp3|mp2|opus|vorbis|flac|pcm_\w+|alac)$/;
+
+let sourceToken = 0;
 function setSource(mode, at) {
   P.mode = mode;
+  const token = ++sourceToken; // stale "jump to resume point" handlers check this
   if (mode === 'direct') {
     video.src = `media://video/${P.videoId}`;
-    video.addEventListener('loadedmetadata', () => { if (at) video.currentTime = at; }, { once: true });
+    video.addEventListener('loadedmetadata', () => { if (at && token === sourceToken && P.mode === 'direct') video.currentTime = at; }, { once: true });
   } else {
     P.offset = Math.max(0, at);
     video.src = `media://transcode/${P.videoId}?start=${P.offset.toFixed(2)}`;
@@ -727,11 +747,11 @@ function setSource(mode, at) {
   video.play().catch(() => {});
 }
 
-// If Chromium can't decode the file (or only gets the audio), switch to ffmpeg conversion.
-function fallbackToTranscode() {
+// If Chromium can't decode the file (no picture, an error, or audio it can't play), switch to ffmpeg conversion.
+function fallbackToTranscode(reason = 'it can’t play directly') {
   if (P.mode !== 'direct' || !P.videoId) return;
-  const at = video.currentTime || (state.progress[P.videoId]?.t > 30 ? state.progress[P.videoId].t - 3 : 0);
-  showMsg('This file can’t play directly — converting it on the fly (seeking may take a second).', 6000);
+  const at = video.currentTime || (state.progress[P.videoId]?.t > 30 && !state.watched[P.videoId] ? state.progress[P.videoId].t - 3 : 0);
+  showMsg(`Converting this file on the fly because ${reason} (seeking may take a second).`, 6000);
   setSource('transcode', at);
 }
 video.addEventListener('error', () => {
@@ -751,6 +771,8 @@ video.addEventListener('ended', onEnded);
 video.addEventListener('volumechange', () => {
   $('#pVol').value = video.muted ? 0 : video.volume;
   $('#pMute').textContent = video.muted || video.volume === 0 ? '🔇' : video.volume < .5 ? '🔉' : '🔊';
+  if (!P.videoId) return; // ignore the reset when the player closes
+  state.volume = video.volume; state.muted = video.muted;
   window.api.setPref('volume', video.volume); window.api.setPref('muted', video.muted);
 });
 
@@ -768,15 +790,23 @@ function seekTo(t) {
   wake();
 }
 
-function saveProgress() {
-  if (!P.videoId || !dur()) return;
-  const t = pos();
-  if (t < 5) return;
-  window.api.saveProgress(P.videoId, t, dur()).then(p => {
-    state.progress[P.videoId] = p;
-    if (dur() && t / dur() > 0.92) state.watched[P.videoId] = Date.now();
-  });
+// Capture the video and times now: by the time the reply arrives the player may be closed
+// or already on the next episode.
+function progressNow() {
+  const videoId = P.videoId, d = dur(), t = pos();
+  return videoId && d && isFinite(d) && t >= 5 ? { videoId, t, d } : null;
 }
+function saveProgress() {
+  const p = progressNow();
+  if (!p) return;
+  if (p.t / p.d > 0.92) state.watched[p.videoId] = Date.now();
+  window.api.saveProgress(p.videoId, p.t, p.d).then(r => { state.progress[p.videoId] = r; });
+}
+// Closing the window mid-movie: save synchronously so it isn't lost.
+window.addEventListener('beforeunload', () => {
+  const p = progressNow();
+  if (p) window.api.saveProgressSync(p.videoId, p.t, p.d);
+});
 
 function closePlayer() {
   saveProgress();
@@ -854,12 +884,14 @@ function tick() {
   if (P.cues.length) {
     const idx = cueAt(t + (state.subDelay || 0));
     const key = idx.join(',');
-    if (key !== P.lastCue) { P.lastCue = key; $('#subs').innerHTML = idx.map(i => `<span>${safeCue(P.cues[i].text)}</span>`).join('<br>'); }
+    if (key !== P.lastCue) { P.lastCue = key; $('#subs').innerHTML = idx.map(i => `<span dir="auto">${safeCue(P.cues[i].text)}</span>`).join('<br>'); }
   }
-  // seek bar
+  // seek bar (left alone while you drag it)
   const pct = d ? t / d : 0;
-  $('#seekFill').style.width = pct * 100 + '%';
-  $('#seekKnob').style.left = pct * 100 + '%';
+  if (!seekDragging) {
+    $('#seekFill').style.width = pct * 100 + '%';
+    $('#seekKnob').style.left = pct * 100 + '%';
+  }
   const b = video.buffered;
   if (b.length && d) $('#seekBuf').style.width = Math.min(100, (P.mode === 'direct' ? b.end(b.length - 1) : P.offset + b.end(b.length - 1)) / d * 100) + '%';
   $('#pTime').textContent = `${fmt(t)} / ${fmt(d)}`;
@@ -927,7 +959,7 @@ $('#pMenu').addEventListener('click', async e => {
   if (t.dataset.sub) await selectSub(t.dataset.sub);
   if (t.hasAttribute('data-subadd')) {
     const r = await window.api.subsAdd(P.videoId);
-    if (r) { P.subs = r.list; await selectSub(r.list[r.idx].label); }
+    if (r) { P.subs = r.list; if (r.idx >= 0) await selectSub(r.list[r.idx].label); else showMsg('That subtitle is already in the list.', 2500); }
   }
   if (t.dataset.subsize) { state.subSize = +t.dataset.subsize; window.api.setPref('subSize', state.subSize); applySubStyle(); }
   if (t.dataset.subbox) { state.subBox = t.dataset.subbox === '1'; window.api.setPref('subBox', state.subBox); applySubStyle(); P.lastCue = -1; }
@@ -945,10 +977,13 @@ $('#pMenu').addEventListener('click', async e => {
 const seekEl = $('#seek');
 const seekPct = e => { const r = seekEl.getBoundingClientRect(); return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); };
 seekEl.addEventListener('mousemove', e => { const p = seekPct(e); const tip = $('#seekTip'); tip.style.left = p * 100 + '%'; tip.textContent = fmt(p * dur()); });
+let seekDragging = false;
 seekEl.addEventListener('mousedown', e => {
-  const move = ev => { const p = seekPct(ev); $('#seekFill').style.width = p * 100 + '%'; };
-  const up = ev => { document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up); seekTo(seekPct(ev) * dur()); };
-  document.addEventListener('mousemove', move);
+  seekDragging = true;
+  const show = ev => { const p = seekPct(ev); $('#seekFill').style.width = p * 100 + '%'; $('#seekKnob').style.left = p * 100 + '%'; };
+  const up = ev => { document.removeEventListener('mousemove', show); document.removeEventListener('mouseup', up); seekDragging = false; seekTo(seekPct(ev) * dur()); };
+  show(e);
+  document.addEventListener('mousemove', show);
   document.addEventListener('mouseup', up);
 });
 
@@ -1038,7 +1073,7 @@ document.addEventListener('change', async e => {
     const id = t.dataset.item;
     if (t.value === '__add') {
       const r = await window.api.subsAdd(id);
-      if (r) { state.subPref[id] = r.list[r.idx].label; window.api.setSubPref(id, state.subPref[id]); }
+      if (r && r.idx >= 0) { state.subPref[id] = r.list[r.idx].label; window.api.setSubPref(id, state.subPref[id]); }
       openDetails(id); return;
     }
     state.subPref[id] = t.value;

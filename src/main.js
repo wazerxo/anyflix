@@ -31,14 +31,24 @@ function load(name, fallback) {
   try { return JSON.parse(fs.readFileSync(path.join(DATA, name), 'utf8')); } catch { return fallback; }
 }
 const saveTimers = {};
+const pendingWrites = {};
 function save(name, obj, now = false) {
   const write = () => {
+    delete pendingWrites[name];
     const f = path.join(DATA, name);
     fs.writeFileSync(f + '.tmp', JSON.stringify(obj));
     fs.renameSync(f + '.tmp', f);
   };
   clearTimeout(saveTimers[name]);
-  if (now) write(); else saveTimers[name] = setTimeout(write, 400);
+  if (now) write();
+  else { pendingWrites[name] = write; saveTimers[name] = setTimeout(write, 400); }
+}
+// Write anything still waiting in a debounce timer (called when AnyFlix quits).
+function flushSaves() {
+  for (const name of Object.keys(pendingWrites)) {
+    clearTimeout(saveTimers[name]);
+    try { pendingWrites[name](); } catch (e) { console.error('Save failed', name, e); }
+  }
 }
 
 let settings = load('settings.json', { apiKey: '', folders: [{ path: 'E:\\movies', type: 'auto' }] });
@@ -108,16 +118,16 @@ function createWindow() {
 const MIME = { '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mkv': 'video/x-matroska', '.webm': 'video/webm', '.mov': 'video/quicktime', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png' };
 
 function serveFile(file, req) {
-  const size = fs.statSync(file).size;
+  let size;
+  try { size = fs.statSync(file).size; } catch { return new Response(null, { status: 404 }); } // moved or deleted
   const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
   const range = req.headers.get('range');
-  if (range) {
-    const m = range.match(/bytes=(\d*)-(\d*)/);
-    let start = m[1] ? +m[1] : 0;
-    let end = m[2] ? +m[2] : size - 1;
-    if (!m[1] && m[2]) { start = size - +m[2]; end = size - 1; }
-    end = Math.min(end, size - 1);
-    if (start >= size) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
+  const m = range && range.match(/^bytes=(\d*)-(\d*)$/);
+  if (m && (m[1] || m[2])) {
+    let start, end;
+    if (m[1]) { start = +m[1]; end = m[2] ? Math.min(+m[2], size - 1) : size - 1; }
+    else { start = Math.max(0, size - +m[2]); end = size - 1; } // "bytes=-500": the last 500 bytes
+    if (start >= size || start > end) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
     return new Response(Readable.toWeb(fs.createReadStream(file, { start, end })), {
       status: 206,
       headers: { 'Content-Type': type, 'Content-Length': String(end - start + 1), 'Content-Range': `bytes ${start}-${end}/${size}`, 'Accept-Ranges': 'bytes' },
@@ -129,10 +139,10 @@ function serveFile(file, req) {
 }
 
 // Pick the fastest H.264 encoder this PC has, for files the built-in player can't decode.
-let encoder = null;
+let encoderPromise = null; // detected once, shared by every request
 function detectEncoder() {
   const tryEnc = args => new Promise(res => execFile(FFMPEG, ['-hide_banner', '-f', 'lavfi', '-i', 'color=black:s=256x256:d=0.2', ...args, '-f', 'null', '-'], { timeout: 15000 }, err => res(!err)));
-  return (async () => {
+  return encoderPromise ||= (async () => {
     if (await tryEnc(['-c:v', 'h264_nvenc'])) return ['-c:v', 'h264_nvenc', '-preset', 'p4', '-rc', 'vbr', '-cq', '23', '-b:v', '0'];
     if (await tryEnc(['-c:v', 'h264_qsv'])) return ['-c:v', 'h264_qsv', '-preset', 'faster', '-global_quality', '23'];
     return ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22'];
@@ -140,11 +150,17 @@ function detectEncoder() {
 }
 
 let transcodeProc = null;
-function stopTranscode() { if (transcodeProc) { try { transcodeProc.kill('SIGKILL'); } catch {} transcodeProc = null; } }
+let transcodeToken = 0;
+function stopTranscode() {
+  transcodeToken++; // also cancels a request still waiting for encoder detection
+  if (transcodeProc) { try { transcodeProc.kill('SIGKILL'); } catch {} transcodeProc = null; }
+}
 
 async function serveTranscode(file, start, audio) {
   stopTranscode();
-  encoder ||= await detectEncoder();
+  const token = transcodeToken;
+  const encoder = await detectEncoder();
+  if (token !== transcodeToken) return new Response(null, { status: 409 }); // a newer request (seek) took over
   const args = [
     '-hide_banner', '-loglevel', 'error', '-hwaccel', 'auto',
     '-ss', String(start), '-i', file,
@@ -156,6 +172,8 @@ async function serveTranscode(file, start, audio) {
   ];
   const p = spawn(FFMPEG, args, { windowsHide: true });
   transcodeProc = p;
+  p.on('error', e => { console.error('[ffmpeg] failed to start:', e.message); if (transcodeProc === p) transcodeProc = null; });
+  p.stdout.on('error', () => {}); // the player closing the stream mid-way is normal
   p.stderr.on('data', d => console.error('[ffmpeg]', d.toString().trim()));
   p.on('close', () => { if (transcodeProc === p) transcodeProc = null; });
   return new Response(Readable.toWeb(p.stdout), { status: 200, headers: { 'Content-Type': 'video/mp4' } });
@@ -245,27 +263,55 @@ async function runScan({ refetch = false } = {}) {
 }
 
 // ---------- IPC ----------
+// Finding subtitles reads (and unzips) every subtitle file, so remember the result per video
+// until the folder changes or 30 seconds pass.
+const subsCache = new Map();
 function subsFor(videoId) {
   const v = videos.get(videoId);
   if (!v) return [];
+  let sig;
+  try { sig = fs.statSync(path.dirname(v.file)).mtimeMs + '|' + (state.extraSubs[videoId] || []).join('|'); } catch { sig = ''; }
+  const hit = subsCache.get(videoId);
+  if (hit && hit.sig === sig && Date.now() - hit.at < 30000) return hit.list;
+
   const found = subtitles.findSubtitles(v.file, { sharedFolder: v.sharedFolder });
   for (const f of state.extraSubs[videoId] || []) {
-    if (fs.existsSync(f) && !found.some(s => s.file === f)) found.push({ kind: 'file', file: f, name: path.basename(f), label: (subtitles.guessLang(path.basename(f)) || path.basename(f).replace(/\.(srt|vtt)$/i, '')) + ' (added)' });
+    if (!fs.existsSync(f) || found.some(s => s.file === f)) continue;
+    const name = path.basename(f);
+    const lang = subtitles.guessLang(name);
+    // Unique label, otherwise two added English files would both be "English (added)".
+    let label = (lang || name.replace(/\.(srt|vtt)$/i, '')) + ' (added)';
+    for (let n = 2; found.some(s => s.label === label); n++) label = `${lang || name.replace(/\.(srt|vtt)$/i, '')} ${n} (added)`;
+    found.push({ kind: 'file', file: f, name, lang, label });
   }
+  subsCache.set(videoId, { sig, list: found, at: Date.now() });
   return found;
+}
+const cueCache = new Map(); // last few parsed subtitle files
+function loadCues(s) {
+  const key = s.file + '|' + (s.entry || '');
+  if (!cueCache.has(key)) {
+    cueCache.set(key, subtitles.load(s));
+    if (cueCache.size > 6) cueCache.delete(cueCache.keys().next().value);
+  }
+  return cueCache.get(key);
 }
 
 function setupIpc() {
   ipcMain.handle('init', () => ({ settings, library: publicLibrary(), state, needsScan: !library.length }));
   ipcMain.handle('scan', (_e, opts) => runScan(opts));
   ipcMain.handle('settings:save', async (_e, s) => {
-    const keyChanged = s.apiKey !== settings.apiKey;
+    // Test a new key BEFORE storing it, so a rejected key is never saved (and gets tested again next time).
+    if ('apiKey' in s && s.apiKey && s.apiKey !== settings.apiKey) {
+      try { await makeClient(s.apiKey, IMG_DIR).test(); }
+      catch (e) {
+        settings = { ...settings, ...s, apiKey: settings.apiKey }; // keep the other changes (folders)
+        save('settings.json', settings, true);
+        return { ok: false, error: e.message };
+      }
+    }
     settings = { ...settings, ...s };
     save('settings.json', settings, true);
-    if (keyChanged && settings.apiKey) {
-      try { await makeClient(settings.apiKey, IMG_DIR).test(); }
-      catch (e) { return { ok: false, error: e.message }; }
-    }
     return { ok: true, settings };
   });
   ipcMain.handle('pickFolder', async () => {
@@ -276,27 +322,34 @@ function setupIpc() {
   ipcMain.handle('subs:list', (_e, videoId) => subsFor(videoId).map((s, i) => ({ idx: i, label: s.label, lang: s.lang })));
   ipcMain.handle('subs:load', (_e, videoId, idx) => {
     const s = subsFor(videoId)[idx];
-    return s ? subtitles.load(s) : [];
+    return s ? loadCues(s) : [];
   });
   ipcMain.handle('subs:add', async (_e, videoId) => {
     const v = videos.get(videoId);
-    const r = await dialog.showOpenDialog(win, { defaultPath: v ? path.dirname(v.file) : undefined, filters: [{ name: 'Subtitles', extensions: ['srt', 'vtt'] }], properties: ['openFile'] });
+    const r = await dialog.showOpenDialog(win, { defaultPath: v ? path.dirname(v.file) : undefined, filters: [{ name: 'Subtitles', extensions: ['srt', 'vtt', 'ass', 'ssa'] }], properties: ['openFile'] });
     if (r.canceled) return null;
-    (state.extraSubs[videoId] ||= []).push(r.filePaths[0]);
+    const file = r.filePaths[0];
+    const extra = (state.extraSubs[videoId] ||= []);
+    if (!extra.includes(file)) extra.push(file);
     save('state.json', state);
     const list = subsFor(videoId);
-    return { list: list.map((s, i) => ({ idx: i, label: s.label, lang: s.lang })), idx: list.findIndex(s => s.file === r.filePaths[0]) };
+    const idx = list.findIndex(s => s.file === file); // -1 if it's a copy of one already listed
+    return { list: list.map((s, i) => ({ idx: i, label: s.label, lang: s.lang })), idx };
   });
 
   ipcMain.handle('probe', (_e, videoId) => { const v = videos.get(videoId); return v ? probe(v.file) : null; });
   ipcMain.handle('transcode:stop', () => stopTranscode());
 
-  ipcMain.handle('progress:save', (_e, videoId, t, d) => {
+  const saveProgress = (videoId, t, d) => {
+    if (!videoId || !videos.has(videoId)) return null;
     state.progress[videoId] = { t, d, at: Date.now() };
     if (d && t / d > 0.92) { state.watched[videoId] = Date.now(); state.progress[videoId].t = 0; }
     save('state.json', state);
     return state.progress[videoId];
-  });
+  };
+  ipcMain.handle('progress:save', (_e, videoId, t, d) => saveProgress(videoId, t, d));
+  // Sent while the window is closing: write to disk right away.
+  ipcMain.on('progress:saveSync', (e, videoId, t, d) => { saveProgress(videoId, t, d); flushSaves(); e.returnValue = true; });
   ipcMain.handle('watched:set', (_e, videoIds, on) => {
     for (const id of videoIds) {
       if (on) { state.watched[id] = Date.now(); delete state.progress[id]; }
@@ -324,11 +377,22 @@ function setupIpc() {
   ipcMain.handle('tmdb:apply', async (_e, itemId, tmdbId) => {
     const it = library.find(x => x.id === itemId);
     if (!it) return null;
+    const oldKey = meta[itemId]?.tmdbId ? `${it.kind === 'series' ? 'tv' : 'movie'}:${meta[itemId].tmdbId}` : `local:${itemId}`;
+    const m = await makeClient(settings.apiKey, IMG_DIR).details(it, tmdbId);
     overrides[itemId] = tmdbId;
     save('overrides.json', overrides, true);
-    meta[itemId] = await makeClient(settings.apiKey, IMG_DIR).details(it, tmdbId);
+    meta[itemId] = m;
     save('meta.json', meta, true);
-    return publicLibrary();
+    // Its My List entry moves to the new key, otherwise the old one lingers as "Not in your library".
+    const newKey = `${it.kind === 'series' ? 'tv' : 'movie'}:${tmdbId}`;
+    if (oldKey !== newKey && state.mylist[oldKey]) {
+      const { want, seenAt, addedAt } = state.mylist[oldKey];
+      const keep = state.mylist[newKey] || {};
+      state.mylist[newKey] = { ...m, ...keep, key: newKey, kind: it.kind === 'series' ? 'tv' : 'movie', want: want || !!keep.want, seenAt: seenAt || keep.seenAt || null, addedAt: keep.addedAt || addedAt };
+      delete state.mylist[oldKey];
+      save('state.json', state);
+    }
+    return { library: publicLibrary(), mylist: state.mylist };
   });
   ipcMain.handle('showInFolder', (_e, videoId) => { const v = videos.get(videoId); if (v) shell.showItemInFolder(v.file); });
   ipcMain.handle('fullscreen', (_e, on) => win.setFullScreen(on));
@@ -408,4 +472,5 @@ app.whenReady().then(() => {
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (/^https:\/\//.test(url)) shell.openExternal(url); } });
 });
-app.on('window-all-closed', () => { stopTranscode(); app.quit(); });
+app.on('window-all-closed', () => { stopTranscode(); flushSaves(); app.quit(); });
+app.on('will-quit', flushSaves); // also covers quitting to install an update

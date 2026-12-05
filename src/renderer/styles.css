@@ -258,7 +258,7 @@ select, .input { background: #111; color: #fff; border: 1px solid #555; padding:
 .seek:hover .tip { display: block; }
 .subs { position: absolute; left: 8%; right: 8%; bottom: 9%; text-align: center; z-index: 2; pointer-events: none; transition: bottom .3s; }
 .player:not(.idle) .subs { bottom: 17%; }
-.subs span { display: inline; font-size: calc(var(--subsize, 1) * clamp(20px, 2.6vw, 46px)); line-height: 1.35; font-weight: 600; color: #fff; text-shadow: 0 0 4px #000, 0 0 4px #000, 2px 2px 4px #000; white-space: pre-line; }
+.subs span { display: inline; font-size: calc(var(--subsize, 1) * clamp(20px, 2.6vw, 46px)); line-height: 1.35; font-weight: 600; color: #fff; text-shadow: 0 0 4px #000, 0 0 4px #000, 2px 2px 4px #000; white-space: pre-line; unicode-bidi: plaintext; }
 .subs.boxed span { background: rgba(0,0,0,.7); text-shadow: none; padding: 0 .25em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 .pmenu { position: absolute; right: 2.5vw; bottom: 100px; z-index: 6; background: rgba(38,38,38,.96); border-radius: 6px; padding: 14px 0; display: none; min-width: 280px; max-height: 60vh; overflow-y: auto; box-shadow: 0 6px 30px #000; }
 .pmenu.open { display: flex; }

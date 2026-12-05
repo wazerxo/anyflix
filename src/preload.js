@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('api', {
   probe: call('probe'),
   stopTranscode: call('transcode:stop'),
   saveProgress: call('progress:save'),
+  saveProgressSync: (...a) => ipcRenderer.sendSync('progress:saveSync', ...a),
   setWatched: call('watched:set'),
   mylistPut: call('mylist:put'),
   mylistRemove: call('mylist:remove'),

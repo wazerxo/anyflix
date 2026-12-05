@@ -4,19 +4,31 @@ const path = require('path');
 const crypto = require('crypto');
 
 const VIDEO_EXT = /\.(mkv|mp4|m4v|avi|mov|webm|wmv|ts|m2ts|mpg|mpeg|flv)$/i;
+// "Show.S01E02", "Show 1x02"
 const EPISODE = /(?:^|[^a-z0-9])s(\d{1,2})[ ._-]*e(\d{1,3})|(?:^|[^0-9])(\d{1,2})x(\d{2,3})(?:[^0-9]|$)/i;
-const ANIME_EP = /[ _-]+-?[ _]*(?:ep?\.?\s*)?(\d{1,4})(?:v\d)?(?:[ _]*[\[(]|\s*$)/i; // "[Group] Show - 05 [1080p]"
+// Anime-style numbering, only trusted in folders marked Series/Anime:
+//   "[Group] Show - 05 [1080p]", "Show - 05 - Episode Title", "Show - E05", "Show EP05", "Show Episode 5", "Show #05"
+// A bare number after the title ("Akira 1988", "Mob Psycho 100") is NOT an episode.
+const ANIME_EP = [
+  /\s-\s+(?:e|ep|episode)?\.?\s*(\d{1,4})(?:v\d)?(?=$|[\s\[(.,_-])/i,
+  /(?:^|[\s._\[-])(?:ep|episode)[\s._-]*(\d{1,4})(?:v\d)?(?=$|\D)/i,
+  /(?:^|[\s._])#(\d{1,4})(?=$|\D)/,
+];
+// Folders that only group seasons: "Season 1", "S02", "Series 3", "Saison 2", "Specials"
+const SEASON_DIR = /^(?:(?:season|series|saison|staffel|s)[\s._-]*(\d{1,2})|specials?)$/i;
+// Season written in an anime file/show name: "Show S2", "Show 2nd Season", "Show Season 2"
+const SEASON_IN_NAME = /\bS(\d{1,2})\b|\b(\d{1,2})(?:st|nd|rd|th)\s+season\b|\bseason\s*(\d{1,2})\b/i;
+// Release tags that can't be part of a real title. Everything from the first one on is junk.
+// (Plain words such as "web", "uncut", "extended" are left alone: "Madame Web", "Uncut Gems".)
+const RELEASE_TAG = /(?:^|\s)(?:2160p|1080p|720p|576p|480p|4k|uhd|blu-?ray|brrip|bdrip|dvdrip|web-?dl|webrip|hdtv|hdrip|x26[45]|h\s?26[45]|hevc|10bit|remux|yify|yts(?:\s\w{2})?|rarbg|ddp?5\s?1|aac\d?(?:\s?\d\s?\d)?)(?=\s|$)/i;
 
 const id = s => crypto.createHash('sha1').update(s.toLowerCase()).digest('hex').slice(0, 12);
 
 function cleanTitle(s) {
-  return s
-    .replace(/\[[^\]]*\]|\{[^}]*\}/g, ' ')
-    .replace(/[._]+/g, ' ')
-    .replace(/\b(2160p|1080p|720p|480p|4k|uhd|hdr\d*|bluray|brrip|bdrip|web[- ]?dl|webrip|web|hdtv|x26[45]|h ?26[45]|hevc|10bit|aac\d?(\s?\d\s?\d)?|ddp?\d?|dts|atmos|remux|repack|proper|extended|uncut|remastered|yify|yts.*|rarbg|multi|dual audio)\b.*$/i, '')
-    .replace(/\s+-\s*$/, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
+  s = s.replace(/\[[^\]]*\]|\{[^}]*\}/g, ' ').replace(/[._]+/g, ' ');
+  const m = s.match(RELEASE_TAG);
+  if (m && m.index > 0) s = s.slice(0, m.index);
+  return s.replace(/[\s(-]+$/, '').replace(/^[\s-]+/, '').replace(/\s{2,}/g, ' ').trim();
 }
 
 function parseName(raw) {
@@ -39,17 +51,24 @@ function walk(dir, out, depth = 0) {
   }
 }
 
+const seasonOfDir = name => { const m = name.match(SEASON_DIR); return m ? (m[1] ? +m[1] : 0) : null; };
+
 function episodeInfo(file, forceSeries) {
   const name = path.basename(file);
   let m = name.match(EPISODE);
   if (m) return { season: +(m[1] || m[3]), episode: +(m[2] || m[4]), prefix: name.slice(0, m.index) };
-  if (forceSeries) {
-    m = name.replace(VIDEO_EXT, '').match(ANIME_EP);
-    if (m) {
-      const parent = path.basename(path.dirname(file));
-      const sm = parent.match(/season\s*(\d+)/i);
-      return { season: sm ? +sm[1] : 1, episode: +m[1], prefix: name.slice(0, m.index) };
-    }
+  if (!forceSeries) return null;
+  const bare = name.replace(VIDEO_EXT, '');
+  for (const re of ANIME_EP) {
+    m = bare.match(re);
+    if (!m) continue;
+    const n = +m[1];
+    if (m[1].length === 4 && n >= 1900 && n <= 2099) continue; // a year, not an episode
+    const prefix = bare.slice(0, m.index);
+    const dirSeason = seasonOfDir(path.basename(path.dirname(file)));
+    const sm = prefix.replace(/\[[^\]]*\]/g, ' ').match(SEASON_IN_NAME);
+    const season = dirSeason ?? (sm ? +(sm[1] || sm[2] || sm[3]) : 1);
+    return { season, episode: n, prefix: sm ? prefix.slice(0, prefix.indexOf(sm[0])) : prefix };
   }
   return null;
 }
@@ -58,27 +77,46 @@ function episodeInfo(file, forceSeries) {
 function scan(folders) {
   const movies = new Map();
   const shows = new Map();
-  for (const f of folders) {
-    if (!f.path || !fs.existsSync(f.path)) continue;
-    const root = path.resolve(f.path);
+  const seenFiles = new Set();
+  // Most specific folder first, so a file inside two configured folders (E:\Media and
+  // E:\Media\Anime) is scanned once, with the type of the deeper one.
+  const ordered = folders.filter(f => f.path && fs.existsSync(f.path))
+    .map(f => ({ ...f, root: path.resolve(f.path) }))
+    .sort((a, b) => b.root.length - a.root.length);
+
+  for (const f of ordered) {
+    const { root } = f;
     const files = [];
     walk(root, files);
     const forceSeries = f.type === 'series' || f.type === 'anime';
+    const entries = [];
     for (const file of files) {
+      const key = file.toLowerCase();
+      if (seenFiles.has(key)) continue;
+      seenFiles.add(key);
       let stat;
       try { stat = fs.statSync(file); } catch { continue; }
       if (stat.size < 20 * 1024 * 1024) continue; // skip tiny clips
-      const ep = f.type === 'movie' ? null : episodeInfo(file, forceSeries);
+      entries.push({ file, stat, ep: f.type === 'movie' ? null : episodeInfo(file, forceSeries) });
+    }
+    // How many movie files share each folder (a "Harry Potter" folder with 8 films is shared).
+    const moviesPerDir = {};
+    for (const e of entries) if (!e.ep) { const d = path.dirname(e.file); moviesPerDir[d] = (moviesPerDir[d] || 0) + 1; }
+
+    for (const { file, stat, ep } of entries) {
       if (ep) {
-        // Show folder: the folder under root that contains it, skipping "Season N" folders.
-        const rel = path.relative(root, file).split(path.sep);
-        let showName, showDir;
-        if (rel.length > 1) { showDir = path.join(root, rel[0]); showName = rel[0]; }
-        else { showDir = root; showName = ep.prefix || path.basename(root); }
+        // Show folder: the nearest folder above the file that isn't a "Season N" folder.
+        let dir = path.dirname(file), inSeasonDir = false;
+        while (dir !== root && seasonOfDir(path.basename(dir)) !== null) { dir = path.dirname(dir); inSeasonDir = true; }
+        let showDir, showName;
+        if (dir !== root) { showDir = dir; showName = path.basename(dir); }
+        else if (inSeasonDir) { showDir = root; showName = path.basename(root); } // the folder added is the show itself
+        else { showDir = root; showName = ep.prefix || path.basename(root); }    // loose episodes: name from the file
         const p = parseName(showName);
-        const key = id(showDir + '|' + p.title);
+        const title = p.title || cleanTitle(showName) || path.basename(showDir);
+        const key = id(showDir + '|' + title);
         if (!shows.has(key)) shows.set(key, {
-          id: key, kind: 'series', folderType: f.type, title: p.title || showName, year: p.year,
+          id: key, kind: 'series', folderType: f.type, title, year: p.year,
           folder: showDir, added: 0, episodes: [],
         });
         const show = shows.get(key);
@@ -86,20 +124,25 @@ function scan(folders) {
         show.episodes.push({ id: id(file), season: ep.season, episode: ep.episode, file, size: stat.size });
       } else {
         const dir = path.dirname(file);
-        const useFolder = dir !== root;
-        const p = parseName(useFolder ? path.basename(dir) : path.basename(file));
+        const ownFolder = dir !== root && moviesPerDir[dir] === 1; // folder named after this one movie
         const fromFile = parseName(path.basename(file));
+        const p = ownFolder ? parseName(path.basename(dir)) : fromFile;
         const key = id(file);
         movies.set(key, {
           id: key, kind: 'movie', folderType: f.type,
           title: p.title || fromFile.title, year: p.year || fromFile.year,
-          folder: dir, file, size: stat.size, added: stat.mtimeMs, sharedFolder: !useFolder,
+          folder: dir, file, size: stat.size, added: stat.mtimeMs, sharedFolder: !ownFolder,
         });
       }
     }
   }
-  for (const s of shows.values()) s.episodes.sort((a, b) => a.season - b.season || a.episode - b.episode);
+  for (const s of shows.values()) {
+    // Same episode twice (e.g. a 720p and a 1080p copy): keep the bigger file.
+    const best = new Map();
+    for (const e of s.episodes) { const k = `${e.season}x${e.episode}`; if (!best.has(k) || best.get(k).size < e.size) best.set(k, e); }
+    s.episodes = [...best.values()].sort((a, b) => a.season - b.season || a.episode - b.episode);
+  }
   return [...movies.values(), ...shows.values()];
 }
 
-module.exports = { scan, parseName, cleanTitle };
+module.exports = { scan, parseName, cleanTitle, episodeInfo };

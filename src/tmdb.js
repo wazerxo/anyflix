@@ -13,7 +13,7 @@ function makeClient(key, imgDir) {
     for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') u.searchParams.set(k, v);
     if (!bearer) u.searchParams.set('api_key', key);
     for (let attempt = 0; attempt < 3; attempt++) {
-      const r = await fetch(u, { headers: bearer ? { Authorization: 'Bearer ' + key, accept: 'application/json' } : { accept: 'application/json' } });
+      const r = await fetch(u, { signal: AbortSignal.timeout(15000), headers: bearer ? { Authorization: 'Bearer ' + key, accept: 'application/json' } : { accept: 'application/json' } });
       if (r.status === 429) { await new Promise(res => setTimeout(res, 1500 * (attempt + 1))); continue; }
       if (r.status === 401) throw new Error('TMDB rejected the API key (401). Check it in Settings.');
       if (!r.ok) throw new Error(`TMDB ${r.status} for ${p}`);
@@ -28,7 +28,7 @@ function makeClient(key, imgDir) {
     const dest = path.join(imgDir, name);
     if (fs.existsSync(dest)) return name;
     try {
-      const r = await fetch(IMG + size + p);
+      const r = await fetch(IMG + size + p, { signal: AbortSignal.timeout(20000) });
       if (!r.ok) return null;
       fs.writeFileSync(dest, Buffer.from(await r.arrayBuffer()));
       return name;
@@ -40,12 +40,13 @@ function makeClient(key, imgDir) {
   async function search(kind, query, year) {
     const isTv = kind === 'series';
     const run = y => get(isTv ? '/search/tv' : '/search/movie', { query, include_adult: 'false', ...(y ? (isTv ? { first_air_date_year: y } : { year: y }) : {}) });
+    // Exact year first, then ±1 (festival vs. release date), and only then any year,
+    // so a remake from another decade doesn't win over the right film.
     let res = await run(year);
-    if (!res.results.length && year) res = await run(null);
     if (!res.results.length && year) {
-      // Year off by one is common (festival vs. release date).
       for (const y of [year - 1, year + 1]) { res = await run(y); if (res.results.length) break; }
     }
+    if (!res.results.length && year) res = await run(null);
     return res.results.slice(0, 12).map(r => ({
       tmdbId: r.id, title: r.title || r.name,
       year: (r.release_date || r.first_air_date || '').slice(0, 4),

@@ -26,29 +26,54 @@ function guessLang(name) {
   return null;
 }
 
-const SUB_EXT = /\.(srt|vtt)$/i;
+const SUB_EXT = /\.(srt|vtt|ass|ssa)$/i;
+
+// --- which subtitle belongs to which episode (folders shared by many videos) ---
+const EP_CODE = /s(\d{1,2})[ ._-]*e(\d{1,3})|(?:^|[^0-9])(\d{1,2})x(\d{2,3})(?:[^0-9]|$)/i;
+const epCode = n => { const m = n.match(EP_CODE); return m ? `${+(m[1] || m[3])}x${+(m[2] || m[4])}` : null; };
+const LANG_WORDS = new RegExp(`(\\s(${Object.keys(LANGS).join('|')}|forced|sdh|hi|cc))+$`);
+const stem = n => n.toLowerCase().replace(/\.(srt|vtt|ass|ssa|zip|mkv|mp4|m4v|avi)$/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+// "Breaking.Bad.S01E01.1080p.mkv" matches "Breaking.Bad.S01E01.srt", "S01E01.English.srt", entries in "Breaking.Bad.S01.zip".
+// Without an episode code, names must match word-for-word at the start ("Show - 1" never matches "Show - 10").
+function belongsTo(subName, videoBase) {
+  const vc = epCode(videoBase);
+  if (vc) return epCode(subName) === vc;
+  const v = stem(videoBase), s = stem(subName).replace(LANG_WORDS, '');
+  return !!s && (v === s || v.startsWith(s + ' ') || s.startsWith(v + ' '));
+}
+
+// Release-group adverts ("Downloaded from YTS.MX") are a handful of lines with a link. Short forced
+// subtitles (a few lines of foreign dialogue) are kept.
+const AD = /\b(yts|yify|opensubtitles|subscene|downloaded from|provided by|www\.|https?:\/\/)/i;
+function isAdvert(raw) {
+  const cues = parse(decode(raw));
+  if (!cues.length) return true;
+  return cues.length <= 8 && cues.filter(c => AD.test(c.text)).length >= Math.ceil(cues.length / 2);
+}
 
 // Find subtitles for one video. dir = folder holding the video.
-// For a movie folder we take every subtitle in it (and one level of subfolders, e.g. "Subs").
-// For series episodes (shared folders) we only keep subtitles whose name starts like the video.
+// For a movie in its own folder we take every subtitle in it (and one level of subfolders, e.g. "Subs").
+// For episodes / movies sharing a folder we only keep subtitles that belong to this video.
 function findSubtitles(videoPath, { sharedFolder = false } = {}) {
   const dir = path.dirname(videoPath);
-  const base = path.basename(videoPath, path.extname(videoPath)).toLowerCase();
+  const base = path.basename(videoPath, path.extname(videoPath));
   const found = [];
-  const consider = (full, rel) => {
-    if (sharedFolder && !path.basename(rel).toLowerCase().startsWith(base.slice(0, Math.max(6, base.length - 4)))) return;
-    found.push(full);
-  };
   const walk = (d, depth) => {
     let items = [];
     try { items = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
     for (const it of items) {
       const full = path.join(d, it.name);
       if (it.isDirectory()) { if (depth < 1) walk(full, depth + 1); continue; }
-      if (SUB_EXT.test(it.name)) consider({ kind: 'file', file: full, name: it.name }, it.name);
-      else if (/\.zip$/i.test(it.name)) {
+      if (SUB_EXT.test(it.name)) {
+        if (!sharedFolder || belongsTo(it.name, base)) found.push({ kind: 'file', file: full, name: it.name });
+      } else if (/\.zip$/i.test(it.name)) {
         try {
-          for (const e of zip.list(full)) if (SUB_EXT.test(e)) consider({ kind: 'zip', file: full, entry: e, name: path.basename(e) }, it.name);
+          const subs = zip.list(full).filter(e => SUB_EXT.test(e));
+          for (const e of subs) {
+            // Check the .srt inside the zip; a zip holding one file may be named after the episode instead.
+            const ok = !sharedFolder || belongsTo(path.basename(e), base) || (subs.length === 1 && belongsTo(it.name, base));
+            if (ok) found.push({ kind: 'zip', file: full, entry: e, name: path.basename(e) });
+          }
         } catch { /* broken zip: ignore */ }
       }
     }
@@ -62,7 +87,7 @@ function findSubtitles(videoPath, { sharedFolder = false } = {}) {
     let key;
     try {
       const raw = readRaw(s);
-      if (raw.length < 3000) continue; // release-group advert files, not real subtitles
+      if (isAdvert(raw)) continue;
       key = require('crypto').createHash('md5').update(raw).digest('hex');
     } catch { continue; }
     if (seen.has(key)) continue;
@@ -125,7 +150,34 @@ function toSeconds(t) {
   return (+(m[1] || 0)) * 3600 + (+m[2]) * 60 + (+m[3]) + (+m[4].padEnd(3, '0').slice(0, 3)) / 1000;
 }
 
+// Advanced SubStation Alpha (.ass/.ssa): "Dialogue: 0,0:01:02.50,0:01:04.00,Default,,0,0,0,,Text"
+function parseAss(text) {
+  const cues = [];
+  let fields = null;
+  for (const line of text.replace(/\r/g, '').split('\n')) {
+    if (/^format:/i.test(line) && fields === null && /\btext\b/i.test(line)) {
+      const f = line.slice(7).split(',').map(s => s.trim().toLowerCase());
+      if (f.includes('start')) fields = f;
+      continue;
+    }
+    if (!/^dialogue:/i.test(line)) continue;
+    const f = fields || ['layer', 'start', 'end', 'style', 'name', 'marginl', 'marginr', 'marginv', 'effect', 'text'];
+    const parts = line.slice(9).split(',');
+    const textAt = f.indexOf('text');
+    const val = k => (parts[f.indexOf(k)] || '').trim();
+    const start = toSeconds(val('start')), end = toSeconds(val('end'));
+    if (isNaN(start) || isNaN(end)) continue;
+    let body = parts.slice(textAt).join(',');
+    if (/\\p[1-9]/.test(body)) continue; // vector drawing, not text
+    body = body.replace(/\{[^}]*\}/g, '').replace(/\\N/gi, '\n').replace(/\\h/g, ' ').trim();
+    if (body) cues.push({ start, end, text: body });
+  }
+  // Overlapping lines at the same moment (signs + dialogue) are merged by the overlay's cueAt.
+  return cues.sort((x, y) => x.start - y.start);
+}
+
 function parse(text) {
+  if (/^\s*\[script info\]/i.test(text) || /^dialogue:/im.test(text) && !text.includes('-->')) return parseAss(text);
   const cues = [];
   const blocks = text.replace(/\r/g, '').split(/\n\s*\n/);
   for (const b of blocks) {
@@ -145,4 +197,4 @@ function parse(text) {
 
 function load(s) { return parse(decode(readRaw(s))); }
 
-module.exports = { findSubtitles, load, parse, decode, guessLang };
+module.exports = { findSubtitles, load, parse, decode, guessLang, belongsTo, isAdvert };
