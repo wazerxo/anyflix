@@ -48,7 +48,7 @@ function quality(it) {
   const f = (it.file || it.episodes?.[0]?.file || '') + ' ' + (it.folder || '');
   const q = [];
   if (/2160p|\b4k\b|uhd/i.test(f)) q.push('4K'); else if (/1080p/i.test(f)) q.push('HD'); else if (/720p/i.test(f)) q.push('HD');
-  if (/\bhdr\b/i.test(f)) q.push('HDR');
+  if (/\bhdr(?:10\+?)?(?![a-z])|dolby[ ._-]?vision/i.test(f)) q.push('HDR'); // HDR, HDR10, HDR10+, DV
   if (/7\.1/.test(f)) q.push('7.1'); else if (/5\.1/.test(f)) q.push('5.1');
   return q;
 }
@@ -78,7 +78,15 @@ function resumeInfo(it) {
 function inProgress(it) {
   const r = resumeInfo(it);
   if (it.kind === 'movie') return r.t > 30 && !state.watched[it.id];
-  return r.at > 0 && !isWatched(it);
+  // A series counts once you've really watched something: 30 s of an episode, or a whole one.
+  const started = it.episodes.some(e => state.watched[e.id] || state.progress[e.id]?.t > 30);
+  return started && !isWatched(it);
+}
+// Where playback starts: the saved spot (a few seconds back), or the beginning.
+// Finishing a video resets its saved spot to 0, so a re-watch that was stopped half-way resumes too.
+function resumePoint(videoId) {
+  const t = state.progress[videoId]?.t || 0;
+  return t > 30 ? t - 3 : 0;
 }
 
 // ---------- rendering ----------
@@ -487,14 +495,18 @@ async function openFix(id) {
   $('#fixList').onclick = async e => {
     const el = e.target.closest('[data-apply]');
     if (!el) return;
-    $('#fixList').innerHTML = '<div class="hint">Downloading info…</div>';
+    const list = $('#fixList');
+    list.innerHTML = '<div class="hint">Downloading info…</div>';
+    // Closed (or replaced by Settings) while TMDB was answering: apply quietly, don't pop windows up.
+    const stillOpen = () => $('#smodal').classList.contains('open') && $('#fixList') === list;
     try {
       const r = await window.api.tmdbApply(id, +el.dataset.apply);
       items = r.library; state.mylist = r.mylist;
-    } catch (err) { $('#fixList').innerHTML = `<div class="err">${esc(err.message)}</div>`; return; }
-    $('#smodal').classList.remove('open');
+    } catch (err) { if (stillOpen()) list.innerHTML = `<div class="err">${esc(err.message)}</div>`; return; }
+    const show = stillOpen();
+    if (show) $('#smodal').classList.remove('open');
     render();
-    openDetails(id);
+    if (show && !$('#player').classList.contains('open')) openDetails(id);
   };
   go();
 }
@@ -541,12 +553,20 @@ function openSettings(msg) {
       else if (r.status === 'dev') $('#sUpdMsg').textContent = 'Updates only work in the installed app';
       else $('#sUpdMsg').innerHTML = `<span class="err" style="margin:0">Couldn't check: ${esc(r.message)}</span>`;
     }
-    if (t.id === 'sAuto') { settings.autoUpdate = t.checked; window.api.saveSettings({ apiKey: settings.apiKey, folders: settings.folders, autoUpdate: t.checked }); }
+    // Only the checkbox's own setting is sent, so it can't overwrite folders with an old copy.
+    if (t.id === 'sAuto') { settings.autoUpdate = t.checked; window.api.saveSettings({ autoUpdate: t.checked }); }
     if (t.id === 'sAdd') { const p = await window.api.pickFolder(); if (p) { const key = $('#sKey').value; folders.push({ path: p, type: 'auto' }); draw(); $('#sKey').value = key; } }
     if (t.dataset.fdel) { const key = $('#sKey').value; folders.splice(+t.dataset.fdel, 1); draw(); $('#sKey').value = key; }
     if (t.id === 'sSave' || t.id === 'sRefetch') {
+      // Testing the key takes a moment: block a second click from saving/scanning twice.
+      const btns = [$('#sSave'), $('#sRefetch')];
+      if (btns.some(b => b.disabled)) return;
+      btns.forEach(b => { b.disabled = true; });
       $('#sMsg').innerHTML = '<div class="hint">Checking…</div>';
-      const r = await window.api.saveSettings({ apiKey: $('#sKey').value.trim(), folders });
+      let r;
+      try { r = await window.api.saveSettings({ apiKey: $('#sKey').value.trim(), folders }); }
+      finally { btns.forEach(b => { b.disabled = false; }); }
+      if (r.settings) settings = r.settings; // folders are saved even when the key is rejected
       if (!r.ok) { $('#sMsg').innerHTML = `<div class="err">${esc(r.error)}</div>`; return; }
       settings = r.settings;
       $('#smodal').classList.remove('open');
@@ -630,7 +650,10 @@ window.api.onUpdateDownloaded(d => {
   if (!$('#umodal').classList.contains('open')) toast(`Update ${esc(d.version)} downloaded — it will install when you close AnyFlix.`, null, 8000);
 });
 window.api.onUpdateError(err => {
-  if ($('#uBar')) $('#uFoot').innerHTML = `<div class="q err">Download failed: ${esc(err.message)}</div><div class="ubtns"><button class="ubtn primary" id="uYes">Try again</button><button class="ubtn" data-uclose>Close</button></div>`;
+  if (!$('#uBar')) return; // not a download we started (checks report their own errors)
+  $('#uFoot').innerHTML = `<div class="q err">Download failed: ${esc(err.message)}</div><div class="ubtns"><button class="ubtn primary" id="uYes">Try again</button><button class="ubtn" data-uclose>Close</button></div>`;
+  // The window may be hidden ("Hide" during the download): say so where it can be seen.
+  if (!$('#umodal').classList.contains('open')) toast(`Update download failed: ${esc(err.message)}. Try again from Settings.`, null, 8000);
 });
 window.api.onUpdateAvailable(u => {
   // Don't interrupt a movie: wait until the player is closed.
@@ -695,9 +718,12 @@ async function play(itemId, episodeId) {
   if (!it) return;
   let ep = null, videoId = it.id;
   if (it.kind === 'series') {
-    ep = episodeId ? it.episodes.find(e => e.id === episodeId) : resumeInfo(it).ep;
+    // The episode may have vanished in a background rescan while the details window was open.
+    ep = (episodeId && it.episodes.find(e => e.id === episodeId)) || resumeInfo(it).ep;
+    if (!ep) { toast('This episode is no longer in your library.', null, 4000); return; }
     videoId = ep.id;
   }
+  cancelNextUp();
   closeModal();
   Object.assign(P, { item: it, ep, videoId, mode: 'direct', offset: 0, duration: 0, cues: [], lastCue: -1 });
   $('#pTitle').innerHTML = esc(T(it)) + (ep ? `<small>${epLabel(ep)} “${esc(epMeta(it, ep).title || 'Episode ' + ep.episode)}”</small>` : '');
@@ -712,8 +738,7 @@ async function play(itemId, episodeId) {
   spinner(true);
   wake();
 
-  const saved = state.progress[videoId];
-  const startAt = saved && !state.watched[videoId] && saved.t > 30 ? saved.t - 3 : 0;
+  const startAt = resumePoint(videoId); // same rule as the "Resume" button
   video.volume = state.volume ?? 1;
   video.muted = !!state.muted;
   setSource('direct', startAt);
@@ -727,13 +752,14 @@ async function play(itemId, episodeId) {
     if (codec && !PLAYABLE_AUDIO.test(codec) && P.mode === 'direct') fallbackToTranscode(`its ${codec.toUpperCase()} audio can't play directly`);
   });
 
-  // Subtitles
-  P.subs = await window.api.subsList(videoId);
-  if (P.videoId !== videoId) return; // switched to another video meanwhile
-  await selectSub(currentSubPref(it, P.subs), false);
-
+  // Started before any await, so closing the player while subtitles load can't leave it running.
   clearInterval(P.saveTimer);
   P.saveTimer = setInterval(saveProgress, 5000);
+
+  // Subtitles
+  P.subs = await window.api.subsList(videoId);
+  if (P.videoId !== videoId) return; // closed, or switched to another video meanwhile
+  await selectSub(currentSubPref(it, P.subs), false);
 }
 
 // Audio codecs Chromium decodes itself (no ALAC, AC-3, DTS, TrueHD).
@@ -794,9 +820,12 @@ function seekTo(t) {
   if (P.mode === 'direct') video.currentTime = t;
   else {
     // Within what's already been converted we can seek inside the stream; otherwise restart ffmpeg there.
+    // Chromium drops old parts of a long stream, so check the actual buffered ranges, not just the end.
     const rel = t - P.offset;
     const b = video.buffered;
-    if (rel >= 0 && b.length && rel <= b.end(b.length - 1)) video.currentTime = rel;
+    let inBuffer = false;
+    for (let i = 0; i < b.length; i++) if (b.start(i) <= rel && rel <= b.end(i)) inBuffer = true;
+    if (inBuffer) video.currentTime = rel;
     else { spinner(true); setSource('transcode', t); }
   }
   P.lastCue = -1;
@@ -835,8 +864,21 @@ function closePlayer() {
   $('#player').classList.remove('open');
   document.body.classList.remove('noscroll');
   showMsg('', 0);
-  setTimeout(() => { render(); if (id) openDetails(id); }, 150);
+  // Back to the title's details, unless something else was opened in the meantime.
+  setTimeout(() => {
+    render();
+    const busy = ['#player', '#modal', '#smodal', '#umodal'].some(s => $(s).classList.contains('open'));
+    if (id && !busy) openDetails(id);
+  }, 150);
 }
+
+// Rewinding, seeking or pressing play during the "Next episode in 10" countdown stays on this episode.
+function cancelNextUp() {
+  clearInterval(P.nextTimer);
+  $('#nextUp').classList.remove('on');
+}
+video.addEventListener('seeking', () => { if ($('#nextUp').classList.contains('on')) cancelNextUp(); });
+video.addEventListener('play', () => { if ($('#nextUp').classList.contains('on')) cancelNextUp(); });
 
 function nextEpisode() {
   if (!P.ep) return null;
@@ -888,10 +930,12 @@ function cueAt(t) {
     const mid = (lo + hi) >> 1;
     if (c[mid].start <= t) { found = mid; lo = mid + 1; } else hi = mid - 1;
   }
-  // Overlapping cues: also show the previous ones still on screen.
+  // Overlapping cues: also show earlier ones still on screen. Look back as far as the longest cue
+  // could reach (a dialogue line can outlast many short karaoke/sign cues), with a hard cap.
+  if (P.cues !== cueAt.cues) { cueAt.cues = P.cues; cueAt.maxLen = Math.min(600, c.reduce((m, x) => Math.max(m, x.end - x.start), 0)); }
   const out = [];
-  for (let i = found; i >= 0 && i > found - 4; i--) if (c[i].end > t) out.unshift(i);
-  return out;
+  for (let i = found, n = 0; i >= 0 && n < 500 && c[i].start >= t - cueAt.maxLen; i--, n++) if (c[i].end > t) out.unshift(i);
+  return out.slice(-6); // never a wall of text
 }
 const safeCue = text => esc(text).replace(/&lt;(\/?)(i|b|u)&gt;/g, '<$1$2>');
 
@@ -953,7 +997,11 @@ function subMenu() {
 }
 function epMenu() {
   const it = P.item;
-  return `<div class="col" style="width:520px"><h4>${esc(T(it))}</h4>${it.episodes.map(e => episodeRow(it, e, e.id === P.videoId)).join('')}</div>`;
+  const seasons = [...new Set(it.episodes.map(e => e.season))];
+  // One header per season (episode numbers restart in each), only when there's more than one.
+  const body = seasons.map(s => (seasons.length > 1 ? `<h4 class="epseason">${esc(it.meta?.seasons?.[s]?.name || 'Season ' + s)}</h4>` : '')
+    + it.episodes.filter(e => e.season === s).map(e => episodeRow(it, e, e.id === P.videoId)).join('')).join('');
+  return `<div class="col" style="width:520px"><h4>${esc(T(it))}</h4>${body}</div>`;
 }
 function toggleMenu(kind) {
   const m = $('#pMenu');
@@ -1072,14 +1120,15 @@ document.addEventListener('click', async e => {
   const qw = t.closest('[data-qwant]'); if (qw) { await busy(qw, () => toggleWant(qw.dataset.qwant)); render(); return; }
   const qs = t.closest('[data-qseen]'); if (qs) { await busy(qs, () => toggleSeen(qs.dataset.qseen)); render(); return; }
   // buttons in the details of a title you don't own
-  const rw = t.closest('[data-rwant]'); if (rw) { await busy(rw, () => toggleWant(rw.dataset.rwant)); openRemote(rw.dataset.rwant); render(); return; }
-  const rs = t.closest('[data-rseen]'); if (rs) { await busy(rs, () => toggleSeen(rs.dataset.rseen)); openRemote(rs.dataset.rseen); render(); return; }
+  // After the await, redraw the window only if it's still open on that title (closing it meanwhile must stick).
+  const rw = t.closest('[data-rwant]'); if (rw) { const k = rw.dataset.rwant; await busy(rw, () => toggleWant(k)); if (openRemoteKey === k) openRemote(k); render(); return; }
+  const rs = t.closest('[data-rseen]'); if (rs) { const k = rs.dataset.rseen; await busy(rs, () => toggleSeen(k)); if (openRemoteKey === k) openRemote(k); render(); return; }
   const rc = t.closest('[data-remote]'); if (rc) { openRemote(rc.dataset.remote); return; }
   // buttons in the details of a title you own
   const li = t.closest('[data-list]');
-  if (li) { await busy(li, () => toggleWant(li.dataset.list)); openDetails(li.dataset.item); render(); return; }
+  if (li) { const id = li.dataset.item; await busy(li, () => toggleWant(li.dataset.list)); if (openId === id) openDetails(id); render(); return; }
   const w = t.closest('[data-watched]');
-  if (w) { await busy(w, () => toggleSeen(w.dataset.watched)); openDetails(w.dataset.item); render(); return; }
+  if (w) { const id = w.dataset.item; await busy(w, () => toggleSeen(w.dataset.watched)); if (openId === id) openDetails(id); render(); return; }
   const fx = t.closest('[data-fix]'); if (fx) { openFix(fx.dataset.fix); return; }
   const fo = t.closest('[data-folder]'); if (fo) { window.api.showInFolder(fo.dataset.folder); return; }
   const op = t.closest('[data-open]');

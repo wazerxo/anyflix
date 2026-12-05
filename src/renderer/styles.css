@@ -265,6 +265,7 @@ select, .input { background: #111; color: #fff; border: 1px solid #555; padding:
 .pmenu .col { min-width: 200px; padding: 0 6px; }
 .pmenu .col + .col { border-left: 1px solid #444; }
 .pmenu h4 { font-size: 15px; padding: 6px 16px 10px; }
+.pmenu h4.epseason { font-size: 13px; color: #aaa; text-transform: uppercase; letter-spacing: .06em; padding-top: 14px; }
 .pmenu .o { padding: 8px 16px 8px 36px; cursor: pointer; font-size: 15px; color: #bbb; position: relative; border-radius: 4px; }
 .pmenu .o:hover { color: #fff; background: rgba(255,255,255,.08); }
 .pmenu .o.on { color: #fff; }

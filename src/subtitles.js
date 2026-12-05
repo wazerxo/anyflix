@@ -29,7 +29,7 @@ function guessLang(name) {
 const SUB_EXT = /\.(srt|vtt|ass|ssa)$/i;
 
 // --- which subtitle belongs to which episode (folders shared by many videos) ---
-const EP_CODE = /s(\d{1,2})[ ._-]*e(\d{1,3})|(?:^|[^0-9])(\d{1,2})x(\d{2,3})(?:[^0-9]|$)/i;
+const EP_CODE = /s(\d{1,2})[ ._-]*e(\d{1,4})(?!\d)|(?:^|[^0-9])(\d{1,2})x(\d{2,3})(?:[^0-9]|$)/i;
 const epCode = n => { const m = n.match(EP_CODE); return m ? `${+(m[1] || m[3])}x${+(m[2] || m[4])}` : null; };
 const LANG_WORDS = new RegExp(`(\\s(${Object.keys(LANGS).join('|')}|forced|sdh|hi|cc))+$`);
 // Lower-case words of a name in any script (Arabic, Japanese, accents...), without the extension
@@ -70,31 +70,38 @@ function isAdvert(raw) {
 // Find subtitles for one video. dir = folder holding the video.
 // For a movie in its own folder we take every subtitle in it (and one level of subfolders, e.g. "Subs").
 // For episodes / movies sharing a folder we only keep subtitles that belong to this video.
+// Series downloads often use "Subs/<Episode name>/2_English.srt": a "Subs" folder is searched one
+// level deeper, and there the episode folder's name decides which video the files belong to.
+const SUBS_DIR = /^(subs?|subtitles?|subtitle files)$/i;
 function findSubtitles(videoPath, { sharedFolder = false } = {}) {
   const dir = path.dirname(videoPath);
   const base = path.basename(videoPath, path.extname(videoPath));
   const found = [];
-  const walk = (d, depth) => {
+  const walk = (d, depth, folderMatches) => {
     let items = [];
     try { items = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
     for (const it of items) {
       const full = path.join(d, it.name);
-      if (it.isDirectory()) { if (depth < 1) walk(full, depth + 1); continue; }
+      if (it.isDirectory()) {
+        if (depth < 1) walk(full, depth + 1, false);
+        else if (depth < 2 && SUBS_DIR.test(path.basename(d))) walk(full, depth + 1, belongsTo(it.name, base));
+        continue;
+      }
       if (SUB_EXT.test(it.name)) {
-        if (!sharedFolder || belongsTo(it.name, base)) found.push({ kind: 'file', file: full, name: it.name });
+        if (!sharedFolder || folderMatches || belongsTo(it.name, base)) found.push({ kind: 'file', file: full, name: it.name });
       } else if (/\.zip$/i.test(it.name)) {
         try {
           const subs = zip.list(full).filter(e => SUB_EXT.test(e));
           for (const e of subs) {
             // Check the .srt inside the zip; a zip holding one file may be named after the episode instead.
-            const ok = !sharedFolder || belongsTo(path.basename(e), base) || (subs.length === 1 && belongsTo(it.name, base));
+            const ok = !sharedFolder || folderMatches || belongsTo(path.basename(e), base) || (subs.length === 1 && belongsTo(it.name, base));
             if (ok) found.push({ kind: 'zip', file: full, entry: e, name: path.basename(e) });
           }
         } catch { /* broken zip: ignore */ }
       }
     }
   };
-  walk(dir, 0);
+  walk(dir, 0, false);
 
   // De-duplicate identical files (e.g. the same .srt inside a zip and extracted next to it).
   const seen = new Set();
@@ -188,8 +195,16 @@ function parseAss(text) {
     body = body.replace(/\{[^}]*\}/g, '').replace(/\\N/gi, '\n').replace(/\\h/g, ' ').trim();
     if (body) cues.push({ start, end, text: body });
   }
-  // Overlapping lines at the same moment (signs + dialogue) are merged by the overlay's cueAt.
-  return cues.sort((x, y) => x.start - y.start);
+  cues.sort((x, y) => x.start - y.start);
+  // Animated signs repeat the same text frame by frame ({\pos} changes, which we drop): join
+  // back-to-back or overlapping copies of the same line into one cue instead of stacking them.
+  const out = [], last = new Map();
+  for (const c of cues) {
+    const prev = last.get(c.text);
+    if (prev && c.start <= prev.end + 0.1) { prev.end = Math.max(prev.end, c.end); continue; }
+    out.push(c); last.set(c.text, c);
+  }
+  return out;
 }
 
 function parse(text) {

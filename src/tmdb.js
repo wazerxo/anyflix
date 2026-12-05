@@ -97,6 +97,7 @@ function makeClient(key, imgDir) {
       director: (d.credits?.crew || []).filter(c => c.job === 'Director').map(c => c.name).slice(0, 2),
       creators: (d.created_by || []).map(c => c.name),
       certification: certification(d, isTv),
+      fetchedAt: Date.now(),
     };
     if (isTv) {
       meta.seasons = {};
@@ -107,7 +108,8 @@ function makeClient(key, imgDir) {
           const eps = {};
           for (const e of s.episodes || []) {
             const have = item.episodes.some(x => x.season === n && x.episode === e.episode_number);
-            eps[e.episode_number] = { title: e.name, overview: e.overview, runtime: e.runtime, still: have ? await image(e.still_path, 'w300') : null };
+            // fetched: the still was looked for (only done for episodes on disk, to save downloads).
+            eps[e.episode_number] = { title: e.name, overview: e.overview, runtime: e.runtime, still: have ? await image(e.still_path, 'w300') : null, fetched: have };
           }
           meta.seasons[n] = { name: s.name, episodes: eps };
         } catch { /* season missing on TMDB */ }

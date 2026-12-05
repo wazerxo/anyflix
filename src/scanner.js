@@ -4,8 +4,8 @@ const path = require('path');
 const crypto = require('crypto');
 
 const VIDEO_EXT = /\.(mkv|mp4|m4v|avi|mov|webm|wmv|ts|m2ts|mpg|mpeg|flv)$/i;
-// "Show.S01E02", "Show 1x02"
-const EPISODE = /(?:^|[^a-z0-9])s(\d{1,2})[ ._-]*e(\d{1,3})|(?:^|[^0-9])(\d{1,2})x(\d{2,3})(?:[^0-9]|$)/i;
+// "Show.S01E02", "Show.S01E1089" (long-running anime), "Show 1x02"
+const EPISODE = /(?:^|[^a-z0-9])s(\d{1,2})[ ._-]*e(\d{1,4})(?!\d)|(?:^|[^0-9])(\d{1,2})x(\d{2,3})(?:[^0-9]|$)/i;
 // Anime-style numbering, only trusted in folders marked Series/Anime:
 //   "[Group] Show - 05 [1080p]", "Show - 05 - Episode Title", "Show - E05", "Show EP05", "Show Episode 5", "Show #05"
 // A bare number after the title ("Akira 1988", "Mob Psycho 100") is NOT an episode.
@@ -34,12 +34,20 @@ function cleanTitle(s) {
   return s.replace(/[\s(-]+$/, '').replace(/^[\s-]+/, '').replace(/\s{2,}/g, ' ').trim();
 }
 
+const MAX_YEAR = new Date().getFullYear() + 2;
 function parseName(raw) {
   const s = raw.replace(VIDEO_EXT, '');
   let m = s.match(/^(.*?)\s*\((\d{4})\)/);                 // "Title (2010) [...]"
   if (m && m[1].trim()) return { title: cleanTitle(m[1]), year: +m[2] };
-  m = s.match(/^(.+?)[\s._\[(-]+((?:19|20)\d{2})(?=[\s._\])-]|$)/); // "Title.2010.1080p"
-  if (m && m[1].trim()) return { title: cleanTitle(m[1]), year: +m[2] };
+  // "Title.2010.1080p": the release year is the LAST year before the release tags, so years that
+  // belong to the title stay in it ("Blade.Runner.2049.2017", "Wonder.Woman.1984.2020", "2001.A.Space.Odyssey.1968").
+  const tag = s.replace(/[._]+/g, ' ').match(RELEASE_TAG);
+  const head = tag && tag.index > 0 ? s.slice(0, tag.index) : s;
+  let best = null;
+  for (const y of head.matchAll(/[\s._\[(-]+((?:19|20)\d{2})(?=[\s._\])-]|$)/g)) {
+    if (+y[1] <= MAX_YEAR && s.slice(0, y.index).trim()) best = y;
+  }
+  if (best) return { title: cleanTitle(s.slice(0, best.index)), year: +best[1] };
   return { title: cleanTitle(s), year: null };
 }
 
@@ -59,6 +67,8 @@ const seasonOfDir = name => { const m = name.match(SEASON_DIR); return m ? (m[1]
 function episodeInfo(file, forceSeries) {
   const name = path.basename(file);
   let m = name.match(EPISODE);
+  // "1x02" needs a show name before it and no year right after, so "10x10 (2018)" stays a movie.
+  if (m && m[3] && (!name.slice(0, m.index).trim() || /^\D?\d{1,2}x\d{2,3}[\s._(\[-]*(?:19|20)\d{2}(?!\d)/i.test(name.slice(m.index)))) m = null;
   if (m) return { season: +(m[1] || m[3]), episode: +(m[2] || m[4]), prefix: name.slice(0, m.index) };
   if (!forceSeries) return null;
   const bare = name.replace(VIDEO_EXT, '').replace(/_/g, ' ');
@@ -103,9 +113,10 @@ function scan(folders) {
       if (stat.size < 20 * 1024 * 1024) continue; // skip tiny clips
       entries.push({ file, stat, ep: f.type === 'movie' ? null : episodeInfo(file, forceSeries) });
     }
-    // How many movie files share each folder (a "Harry Potter" folder with 8 films is shared).
-    const moviesPerDir = {};
-    for (const e of entries) if (!e.ep) { const d = path.dirname(e.file); moviesPerDir[d] = (moviesPerDir[d] || 0) + 1; }
+    // How many videos share each folder (a "Harry Potter" folder with 8 films, or an OVA next to
+    // a show's episodes, is shared: the folder name isn't this movie's name).
+    const videosPerDir = {};
+    for (const e of entries) { const d = path.dirname(e.file); videosPerDir[d] = (videosPerDir[d] || 0) + 1; }
 
     for (const { file, stat, ep } of entries) {
       if (ep) {
@@ -128,7 +139,7 @@ function scan(folders) {
         show.episodes.push({ id: id(file), season: ep.season, episode: ep.episode, file, size: stat.size });
       } else {
         const dir = path.dirname(file);
-        const ownFolder = dir !== root && moviesPerDir[dir] === 1; // folder named after this one movie
+        const ownFolder = dir !== root && videosPerDir[dir] === 1; // folder named after this one movie
         const fromFile = parseName(path.basename(file));
         const p = ownFolder ? parseName(path.basename(dir)) : fromFile;
         const key = id(file);

@@ -156,7 +156,7 @@ function stopTranscode() {
   if (transcodeProc) { try { transcodeProc.kill('SIGKILL'); } catch {} transcodeProc = null; }
 }
 
-async function serveTranscode(file, start, audio) {
+async function serveTranscode(file, start, audio, signal) {
   stopTranscode();
   const token = transcodeToken;
   const encoder = await detectEncoder();
@@ -164,8 +164,10 @@ async function serveTranscode(file, start, audio) {
   const args = [
     '-hide_banner', '-loglevel', 'error', '-hwaccel', 'auto',
     '-ss', String(start), '-i', file,
-    '-map', '0:v:0', '-map', `0:a:${audio}?`, '-sn',
-    '-vf', "scale=-2:'min(1080,ih)',format=yuv420p",
+    // 0:V (capital) skips cover art attached as a picture stream.
+    '-map', '0:V:0', '-map', `0:a:${audio}?`, '-sn',
+    // Height capped at 1080 and kept even (yuv420p needs even sizes; 1920x803 crops exist).
+    '-vf', "scale=-2:'trunc(min(1080,ih)/2)*2',format=yuv420p",
     ...encoder,
     '-c:a', 'aac', '-ac', '2', '-b:a', '192k',
     '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', 'pipe:1',
@@ -176,6 +178,8 @@ async function serveTranscode(file, start, audio) {
   p.stdout.on('error', () => {}); // the player closing the stream mid-way is normal
   p.stderr.on('data', d => console.error('[ffmpeg]', d.toString().trim()));
   p.on('close', () => { if (transcodeProc === p) transcodeProc = null; });
+  // The player dropped the stream (closed, reloaded): don't leave ffmpeg running.
+  signal?.addEventListener('abort', () => { if (transcodeProc === p) stopTranscode(); });
   return new Response(Readable.toWeb(p.stdout), { status: 200, headers: { 'Content-Type': 'video/mp4' } });
 }
 
@@ -191,7 +195,7 @@ function registerProtocol() {
       const v = videos.get(id);
       if (!v) return new Response(null, { status: 404 });
       if (u.host === 'video') return serveFile(v.file, req);
-      if (u.host === 'transcode') return serveTranscode(v.file, +u.searchParams.get('start') || 0, +u.searchParams.get('audio') || 0);
+      if (u.host === 'transcode') return serveTranscode(v.file, +u.searchParams.get('start') || 0, +u.searchParams.get('audio') || 0, req.signal);
       return new Response(null, { status: 404 });
     } catch (e) {
       console.error(e);
@@ -207,7 +211,7 @@ function probe(file) {
       const d = err.match(/Duration: (\d+):(\d+):([\d.]+)/);
       const duration = d ? (+d[1]) * 3600 + (+d[2]) * 60 + parseFloat(d[3]) : 0;
       const audio = [];
-      for (const m of err.matchAll(/Stream #0:\d+(?:\[[^\]]*\])?(?:\((\w+)\))?: Audio: ([^\n]+)/g)) audio.push({ lang: m[1] || null, desc: m[2].split(',').slice(0, 3).join(',').trim() });
+      for (const m of err.matchAll(/Stream #0:\d+(?:\[[^\]]*\])?(?:\(([\w-]+)\))?: Audio: ([^\n]+)/g)) audio.push({ lang: m[1] || null, desc: m[2].split(',').slice(0, 3).join(',').trim() });
       const video = (err.match(/Stream #0:\d+[^\n]*Video: ([^\n]+)/) || [])[1] || '';
       res({ duration, audio, video });
     });
@@ -215,10 +219,39 @@ function probe(file) {
 }
 
 // ---------- scanning + metadata ----------
-let scanning = false;
-async function runScan({ refetch = false } = {}) {
-  if (scanning) return publicLibrary();
-  scanning = true;
+// A scan asked for while one is running (new folder saved, "Refresh all info") runs right after it,
+// with the newest settings, instead of being dropped. Several such requests share one follow-up scan.
+let currentScan = null, queuedScan = null;
+function runScan(opts = {}) {
+  if (!currentScan) {
+    currentScan = doScan(opts).finally(() => { currentScan = null; });
+    return currentScan;
+  }
+  if (queuedScan) { queuedScan.opts.refetch ||= !!opts.refetch; return queuedScan.promise; }
+  const q = { opts: { ...opts } };
+  q.promise = currentScan.catch(() => {}).then(() => { queuedScan = null; return runScan(q.opts); });
+  queuedScan = q;
+  return q.promise;
+}
+
+// A series needs fetching again when:
+//  - a whole season on disk is unknown, or
+//  - an episode on disk is listed by TMDB but was fetched before we had the file (no still yet), or
+//  - an episode on disk isn't listed by TMDB at all (not aired when fetched): retried once a day.
+function seriesNeedsFetch(it, m) {
+  if (!m.seasons) return true;
+  let unlisted = false;
+  for (const e of it.episodes) {
+    const s = m.seasons[e.season];
+    if (!s) return true;
+    const info = s.episodes?.[e.episode];
+    if (info && !info.fetched) return true;
+    if (!info) unlisted = true;
+  }
+  return unlisted && Date.now() - (m.fetchedAt || 0) > 24 * 3600e3;
+}
+
+async function doScan({ refetch = false } = {}) {
   const send = p => win?.webContents.send('scan:progress', p);
   try {
     send({ phase: 'files' });
@@ -232,10 +265,7 @@ async function runScan({ refetch = false } = {}) {
       const m = meta[it.id];
       if (refetch || !m) return true;
       if (overrides[it.id] && m.tmdbId !== overrides[it.id]) return true;
-      if (it.kind === 'series') { // new seasons added since last fetch
-        const seasons = new Set(it.episodes.map(e => e.season));
-        return [...seasons].some(s => !m.seasons?.[s]);
-      }
+      if (it.kind === 'series') return seriesNeedsFetch(it, m); // new episodes since last fetch
       return false;
     });
     let done = 0;
@@ -257,7 +287,6 @@ async function runScan({ refetch = false } = {}) {
     save('meta.json', meta, true);
     return publicLibrary();
   } finally {
-    scanning = false;
     send({ phase: 'done' });
   }
 }
@@ -308,7 +337,7 @@ function setupIpc() {
       catch (e) {
         settings = { ...settings, ...s, apiKey: settings.apiKey }; // keep the other changes (folders)
         save('settings.json', settings, true);
-        return { ok: false, error: e.message };
+        return { ok: false, error: e.message, settings }; // the renderer syncs to what was really saved
       }
     }
     settings = { ...settings, ...s };
@@ -472,6 +501,8 @@ app.whenReady().then(() => {
   win.webContents.once('did-finish-load', autoCheck);
   // Links inside release notes open in the browser, never inside AnyFlix.
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.on('did-start-loading', stopTranscode); // reload (Ctrl+R): drop a running conversion
+  win.webContents.on('render-process-gone', stopTranscode);
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (/^https:\/\//.test(url)) shell.openExternal(url); } });
 });
 app.on('window-all-closed', () => { stopTranscode(); flushSaves(); app.quit(); });
