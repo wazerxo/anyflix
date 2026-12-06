@@ -54,7 +54,9 @@ function flushSaves() {
   }
 }
 
-let settings = load('settings.json', { apiKey: '', folders: [{ path: 'E:\\movies', type: 'auto' }] });
+// First-run folder: E:\movies on Windows (where this started), the Videos folder elsewhere.
+const DEFAULT_FOLDER = process.platform === 'win32' ? 'E:\\movies' : app.getPath('videos');
+let settings = load('settings.json', { apiKey: '', folders: [{ path: DEFAULT_FOLDER, type: 'auto' }] });
 let library = load('library.json', []);
 let meta = load('meta.json', {});
 let overrides = load('overrides.json', {});
@@ -110,6 +112,8 @@ function createWindow() {
     titleBarOverlay: { color: '#00000000', symbolColor: '#ffffff', height: 40 },
     autoHideMenuBar: true,
     title: 'AnyFlix',
+    // Linux takes the taskbar/window icon from the window itself (Windows uses the .exe's icon).
+    ...(process.platform === 'linux' ? { icon: path.join(__dirname, '..', 'build', 'icon.png') } : {}),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: false },
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));

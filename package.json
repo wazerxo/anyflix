@@ -6,7 +6,8 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --win nsis --publish never"
+    "dist": "electron-builder --win nsis --publish never",
+    "dist:linux": "electron-builder --linux AppImage --publish never"
   },
   "author": "AnyFlix",
   "build": {
@@ -18,6 +19,7 @@
     },
     "files": [
       "src/**/*",
+      "build/icon.png",
       "package.json"
     ],
     "asarUnpack": [
@@ -36,6 +38,14 @@
       "artifactName": "AnyFlix-Setup-${version}.${ext}",
       "icon": "build/icon.png",
       "signAndEditExecutable": true
+    },
+    "linux": {
+      "target": "AppImage",
+      "artifactName": "AnyFlix-${version}.${ext}",
+      "icon": "build/icon.png",
+      "category": "AudioVideo",
+      "synopsis": "Netflix-style player for your own movies, series and anime",
+      "maintainer": "wazerxo"
     },
     "nsis": {
       "oneClick": false,

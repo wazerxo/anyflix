@@ -1,0 +1,81 @@
+# Builds the Linux AppImage on GitHub's Ubuntu machines, tests it, and attaches it to the release.
+# Runs by itself when a release is published (gh release create), or by hand from the Actions tab.
+name: Linux AppImage
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build and attach the AppImage to (leave empty to only build and test)
+        required: false
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  build:
+    # The oldest supported Ubuntu, so the AppImage runs on as many distros as possible.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run dist:linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage
+          path: |
+            dist/*.AppImage
+            dist/latest-linux.yml
+
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        # 24.04 blocks the Chromium sandbox's user namespaces: checks the launcher copes with that.
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci   # for ffmpeg, used to make the test videos
+      - uses: actions/download-artifact@v4
+        with:
+          name: appimage
+          path: dist
+      - run: sudo apt-get update && sudo apt-get install -y xvfb
+      - run: chmod +x dist/*.AppImage && node .github/linux-smoke.mjs dist/*.AppImage
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-${{ matrix.os }}
+          path: smoke-shots
+
+  publish:
+    needs: test
+    if: ${{ github.event.release.tag_name || inputs.tag }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: appimage
+          path: dist
+      - run: gh release upload "$TAG" dist/*.AppImage dist/latest-linux.yml --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

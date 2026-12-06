@@ -228,7 +228,7 @@ function render() {
     app.innerHTML = `<div class="empty"><h2>No ${what} yet</h2>
       Add a folder in <b>Settings ⚙</b> and set its type to <b>${tab === 'movie' ? 'Movies' : tab === 'series' ? 'Series' : 'Anime'}</b> (or Auto).<br><br>
       ${tab === 'movie' ? '' : `Episodes are recognised from names like <code>S01E05</code> or <code>1x05</code>, for example:<br>
-      <code>Series\\Breaking Bad\\Season 1\\Breaking.Bad.S01E01.mkv</code><br>
+      <code>${['Series', 'Breaking Bad', 'Season 1', 'Breaking.Bad.S01E01.mkv'].join(navigator.userAgent.includes('Windows') ? '\\' : '/')}</code><br>
       For anime folders, names like <code>[Group] Show - 05 [1080p].mkv</code> also work.<br><br>`}
       Anime films (e.g. Studio Ghibli) found in a movie folder appear here automatically.</div>`;
     return;
