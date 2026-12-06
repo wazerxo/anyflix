@@ -725,7 +725,7 @@ async function play(itemId, episodeId) {
   }
   cancelNextUp();
   closeModal();
-  Object.assign(P, { item: it, ep, videoId, mode: 'direct', offset: 0, duration: 0, cues: [], lastCue: -1 });
+  Object.assign(P, { item: it, ep, videoId, mode: 'direct', offset: 0, duration: 0, cues: [], lastCue: -1, tracks: null, audio: 0, directFailed: false });
   $('#pTitle').innerHTML = esc(T(it)) + (ep ? `<small>${epLabel(ep)} “${esc(epMeta(it, ep).title || 'Episode ' + ep.episode)}”</small>` : '');
   $('#pNext').hidden = !nextEpisode();
   $('#pEps').hidden = it.kind !== 'series';
@@ -743,13 +743,15 @@ async function play(itemId, episodeId) {
   video.muted = !!state.muted;
   setSource('direct', startAt);
 
-  // Duration + codecs. Chromium plays H.264/HEVC video fine but has no decoder for
-  // AC-3 / E-AC-3 / DTS / TrueHD audio: such files would play silently, so convert them.
+  // Duration + the file's audio tracks. Chromium plays H.264/HEVC video fine but has no decoder for
+  // AC-3 / E-AC-3 / DTS / TrueHD audio: such tracks would play silently, so syncAudio converts them.
   window.api.probe(videoId).then(info => {
     if (!info || P.videoId !== videoId) return;
     P.duration = info.duration;
-    const codec = (info.audio[0]?.desc || '').split(/[\s,(]/)[0].toLowerCase();
-    if (codec && !PLAYABLE_AUDIO.test(codec) && P.mode === 'direct') fallbackToTranscode(`its ${codec.toUpperCase()} audio can't play directly`);
+    P.tracks = info.audio;
+    P.audio = preferredAudio(it, info.audio);
+    syncAudio();
+    if ($('#pMenu').classList.contains('open') && $('#pMenu').dataset.kind === 'subs') $('#pMenu').innerHTML = subMenu();
   });
 
   // Started before any await, so closing the player while subtitles load can't leave it running.
@@ -764,6 +766,74 @@ async function play(itemId, episodeId) {
 
 // Audio codecs Chromium decodes itself (no ALAC, AC-3, DTS, TrueHD).
 const PLAYABLE_AUDIO = /^(aac|mp3|mp2|opus|vorbis|flac|pcm_\w+)$/;
+const audioPlayable = t => !t || PLAYABLE_AUDIO.test(t.codec);
+const defaultAudio = tracks => Math.max(0, tracks.findIndex(t => t.default));
+
+// The track picked last time for this title (matched by language too, since another episode
+// may list its tracks in a different order), else the file's default track.
+function preferredAudio(it, tracks) {
+  const saved = state.audioPref?.[it.id];
+  if (saved) {
+    if (tracks[saved.i] && (tracks[saved.i].lang || null) === saved.lang) return saved.i;
+    const byLang = saved.lang ? tracks.findIndex(t => t.lang === saved.lang) : -1;
+    if (byLang >= 0) return byLang;
+  }
+  return defaultAudio(tracks);
+}
+
+// Direct play: turn on the chosen track through video.audioTracks. Returns false when the
+// browser doesn't list the file's tracks (then only ffmpeg can pick another track).
+// Chromium leaves out tracks it can't decode (AC-3, DTS…), so its list holds only the playable ones, in file order.
+function applyAudioDirect(i) {
+  const list = video.audioTracks;
+  if (!list || !audioPlayable(P.tracks[i])) return false;
+  let k;
+  if (list.length === P.tracks.length) k = i;
+  else if (list.length === P.tracks.filter(audioPlayable).length) k = P.tracks.slice(0, i).filter(audioPlayable).length;
+  else return false;
+  for (let j = 0; j < list.length; j++) if (j !== k) list[j].enabled = false;
+  list[k].enabled = true;
+  return true;
+}
+
+// Make what's playing match P.audio. Called once both the file and its track list are known.
+function syncAudio() {
+  if (P.mode !== 'direct' || !P.tracks?.length || video.readyState < 1) return;
+  const t = P.tracks[P.audio];
+  if (!audioPlayable(t)) { fallbackToTranscode(`its ${t.codec.toUpperCase()} audio can't play directly`, false); return; }
+  if (!applyAudioDirect(P.audio) && P.audio !== defaultAudio(P.tracks)) fallbackToTranscode('this audio track has to be converted', false);
+}
+
+function selectAudio(i) {
+  if (!P.tracks?.[i] || i === P.audio) return;
+  P.audio = i;
+  state.audioPref ||= {};
+  state.audioPref[P.item.id] = { i, lang: P.tracks[i].lang || null };
+  window.api.setPref('audioPref', state.audioPref);
+  showMsg('Audio: ' + trackName(P.tracks[i], i), 1500);
+  const t = P.tracks[i];
+  if (P.mode === 'direct') {
+    if (audioPlayable(t) && applyAudioDirect(i)) return;
+    fallbackToTranscode(audioPlayable(t) ? 'this audio track has to be converted' : `its ${t.codec.toUpperCase()} audio can't play directly`, false);
+    return;
+  }
+  // Converting only because of the old track's audio: this one may play directly again (full quality).
+  const at = pos();
+  spinner(true);
+  setSource(!P.directFailed && audioPlayable(t) ? 'direct' : 'transcode', at);
+}
+
+const langNames = new Intl.DisplayNames(['en'], { type: 'language' });
+const langName = code => { try { return code ? langNames.of(code) : null; } catch { return code; } };
+function trackName(t, i) {
+  const lang = langName(t.lang);
+  if (t.title && lang && !t.title.toLowerCase().includes(lang.toLowerCase())) return `${lang} – ${t.title}`;
+  return t.title || lang || (P.tracks?.length === 1 ? 'Original' : `Track ${i + 1}`);
+}
+function trackDetail(t) {
+  const ch = { mono: 'Mono', stereo: 'Stereo' }[t.channels] || t.channels.replace(/\(.*\)/, '');
+  return [t.codec.toUpperCase().replace(/^PCM_.*/, 'PCM'), ch].filter(Boolean).join(' ');
+}
 
 let sourceToken = 0;
 function setSource(mode, at) {
@@ -781,14 +851,16 @@ function setSource(mode, at) {
     }, { once: true });
   } else {
     P.offset = Math.max(0, at);
-    video.src = `media://transcode/${P.videoId}?start=${P.offset.toFixed(2)}`;
+    video.src = `media://transcode/${P.videoId}?start=${P.offset.toFixed(2)}&audio=${P.audio || 0}`;
   }
   video.play().catch(() => {});
 }
 
 // If Chromium can't decode the file (no picture, an error, or audio it can't play), switch to ffmpeg conversion.
-function fallbackToTranscode(reason = 'it can’t play directly') {
+// videoProblem false: only the audio track needs converting, so a playable track can go back to direct play.
+function fallbackToTranscode(reason = 'it can’t play directly', videoProblem = true) {
   if (P.mode !== 'direct' || !P.videoId) return;
+  if (videoProblem) P.directFailed = true;
   const at = P.pendingStart ?? video.currentTime;
   showMsg(`Converting this file on the fly because ${reason} (seeking may take a second).`, 6000);
   setSource('transcode', at);
@@ -800,6 +872,7 @@ video.addEventListener('error', () => {
 });
 video.addEventListener('loadedmetadata', () => {
   if (P.mode === 'direct' && video.videoWidth === 0) fallbackToTranscode();
+  else syncAudio();
 });
 video.addEventListener('waiting', () => spinner(true));
 video.addEventListener('playing', () => { spinner(false); updatePlayBtn(); });
@@ -982,7 +1055,11 @@ function wake() {
 function subMenu() {
   const sizes = [['Small', .8], ['Medium', 1], ['Large', 1.3]];
   const cur = state.subSize || 1;
-  return `<div class="col"><h4>Subtitles</h4>
+  // The movie file's own audio tracks (read from the file when it opens).
+  const audio = !P.tracks ? `<div class="col"><h4>Audio</h4><div class="o dim">Reading tracks…</div></div>`
+    : P.tracks.length ? `<div class="col"><h4>Audio</h4>${P.tracks.map((t, i) => `<div class="o ${i === P.audio ? 'on' : ''}" data-audio="${i}">${esc(trackName(t, i))}<small>${esc(trackDetail(t))}</small></div>`).join('')}</div>`
+    : '';
+  return `${audio}<div class="col"><h4>Subtitles</h4>
       <div class="o ${P.subLabel === 'Off' ? 'on' : ''}" data-sub="Off">Off</div>
       ${P.subs.map(s => `<div class="o ${s.label === P.subLabel ? 'on' : ''}" data-sub="${esc(s.label)}">${esc(s.label)}</div>`).join('')}
       <div class="o" data-subadd>＋ Load from file…</div></div>
@@ -1003,11 +1080,35 @@ function epMenu() {
     + it.episodes.filter(e => e.season === s).map(e => episodeRow(it, e, e.id === P.videoId)).join('')).join('');
   return `<div class="col" style="width:520px"><h4>${esc(T(it))}</h4>${body}</div>`;
 }
+// Picture size: Original keeps the movie's shape (black bars), Fill crops to cover the screen,
+// Stretch and the fixed ratios pull the picture to that shape.
+const ASPECTS = [['original', 'Original'], ['fill', 'Fill screen (crop)'], ['stretch', 'Stretch to screen'], ['16:9', '16:9'], ['4:3', '4:3'], ['21:9', '21:9 (cinema)']];
+function aspectMenu() {
+  const cur = state.aspect || 'original';
+  return `<div class="col"><h4>Picture size</h4>${ASPECTS.map(([v, l]) => `<div class="o ${v === cur ? 'on' : ''}" data-aspect="${v}">${l}</div>`).join('')}</div>`;
+}
+function applyAspect() {
+  const a = state.aspect || 'original';
+  const s = video.style;
+  const ratio = a.match(/^(\d+):(\d+)$/);
+  s.objectFit = a === 'fill' ? 'cover' : a === 'original' ? 'contain' : 'fill';
+  if (ratio) {
+    const r = ratio[1] / ratio[2];
+    Object.assign(s, { width: `min(100vw, ${100 * r}vh)`, height: `min(100vh, ${100 / r}vw)`, margin: 'auto' });
+  } else Object.assign(s, { width: '', height: '', margin: '' });
+}
+function setAspect(a) {
+  state.aspect = a;
+  window.api.setPref('aspect', a);
+  applyAspect();
+  showMsg('Picture: ' + ASPECTS.find(x => x[0] === a)[1], 1500);
+}
+function renderMenu(kind) { return kind === 'subs' ? subMenu() : kind === 'aspect' ? aspectMenu() : epMenu(); }
 function toggleMenu(kind) {
   const m = $('#pMenu');
   if (m.classList.contains('open') && m.dataset.kind === kind) { m.classList.remove('open'); return; }
   m.dataset.kind = kind;
-  m.innerHTML = kind === 'subs' ? subMenu() : epMenu();
+  m.innerHTML = renderMenu(kind);
   m.classList.add('open');
   wake();
 }
@@ -1021,8 +1122,10 @@ function toggleFullscreen() {
 }
 
 $('#pMenu').addEventListener('click', async e => {
-  const t = e.target.closest('[data-sub],[data-subadd],[data-subsize],[data-subbox],[data-subdelay],[data-playep]');
+  const t = e.target.closest('[data-sub],[data-subadd],[data-subsize],[data-subbox],[data-subdelay],[data-playep],[data-audio],[data-aspect]');
   if (!t) return;
+  if (t.dataset.audio) selectAudio(+t.dataset.audio);
+  if (t.dataset.aspect) setAspect(t.dataset.aspect);
   if (t.dataset.sub) await selectSub(t.dataset.sub);
   if (t.hasAttribute('data-subadd')) {
     const r = await window.api.subsAdd(P.videoId);
@@ -1037,7 +1140,7 @@ $('#pMenu').addEventListener('click', async e => {
     showMsg(`Subtitle timing: ${state.subDelay > 0 ? '+' : ''}${state.subDelay}s`, 1500);
   }
   if (t.dataset.playep) { saveProgress(); play(t.dataset.playep, t.dataset.ep); return; }
-  $('#pMenu').innerHTML = subMenu();
+  $('#pMenu').innerHTML = renderMenu($('#pMenu').dataset.kind);
 });
 
 // seek bar interactions
@@ -1061,6 +1164,7 @@ $('#pMute').onclick = () => { video.muted = !video.muted; };
 $('#pVol').oninput = e => { video.volume = +e.target.value; video.muted = false; };
 $('#pSubs').onclick = () => toggleMenu('subs');
 $('#pEps').onclick = () => toggleMenu('eps');
+$('#pAspect').onclick = () => toggleMenu('aspect');
 $('#pNext').onclick = () => { const n = nextEpisode(); if (n) { saveProgress(); play(P.item.id, n.id); } };
 $('#pFull').onclick = toggleFullscreen;
 $('#pBack').onclick = closePlayer;
@@ -1092,6 +1196,8 @@ document.addEventListener('keydown', e => {
     const next = labels[(labels.indexOf(P.subLabel) + 1) % labels.length];
     selectSub(next); showMsg('Subtitles: ' + next, 1500);
   }
+  else if (k === 'a' && P.tracks?.length > 1) selectAudio((P.audio + 1) % P.tracks.length);
+  else if (k === 'z') { const i = ASPECTS.findIndex(x => x[0] === (state.aspect || 'original')); setAspect(ASPECTS[(i + 1) % ASPECTS.length][0]); }
   else if (k === 'n') $('#pNext').click();
   else if (k === 'escape') { if ($('#pMenu').classList.contains('open')) $('#pMenu').classList.remove('open'); else if (isFull) window.api.setFullscreen(false); else closePlayer(); }
   else return;
@@ -1166,6 +1272,7 @@ window.addEventListener('scroll', () => $('#nav').classList.toggle('solid', wind
   settings = d.settings; items = d.library; state = d.state;
   appVersion = await window.api.version();
   applySubStyle();
+  applyAspect();
   render();
   if (!settings.apiKey) {
     openSettings();

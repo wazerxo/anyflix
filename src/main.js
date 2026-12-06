@@ -11,6 +11,9 @@ const { makeClient } = require('./tmdb');
 // ffmpeg-static points inside app.asar when packaged; the binary lives in app.asar.unpacked.
 const FFMPEG = require('ffmpeg-static').replace('app.asar', 'app.asar.unpacked');
 
+// video.audioTracks: lets the player switch between a movie's own audio tracks without converting it.
+app.commandLine.appendSwitch('enable-blink-features', 'AudioVideoTracks');
+
 protocol.registerSchemesAsPrivileged([
   { scheme: 'media', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, bypassCSP: true } },
 ]);
@@ -210,8 +213,26 @@ function probe(file) {
     execFile(FFMPEG, ['-hide_banner', '-i', file], { timeout: 20000, maxBuffer: 4 << 20 }, (_e, _o, err) => {
       const d = err.match(/Duration: (\d+):(\d+):([\d.]+)/);
       const duration = d ? (+d[1]) * 3600 + (+d[2]) * 60 + parseFloat(d[3]) : 0;
+      // Audio tracks in file order (the order ffmpeg's "0:a:N" uses), with the "title" from each
+      // stream's metadata block ("English 5.1", "Commentary") when there is one.
       const audio = [];
-      for (const m of err.matchAll(/Stream #0:\d+(?:\[[^\]]*\])?(?:\(([\w-]+)\))?: Audio: ([^\n]+)/g)) audio.push({ lang: m[1] || null, desc: m[2].split(',').slice(0, 3).join(',').trim() });
+      let cur = null;
+      for (const line of err.split(/\r?\n/)) {
+        const m = line.match(/Stream #0:\d+(?:\[[^\]]*\])?(?:\(([\w-]+)\))?: (\w+): (.*)/);
+        if (m) {
+          cur = null;
+          if (m[2] !== 'Audio') continue;
+          const f = m[3].split(',').map(x => x.trim());
+          cur = {
+            lang: m[1] && m[1] !== 'und' ? m[1] : null, desc: f.slice(0, 3).join(', '),
+            codec: f[0].split(/[\s(]/)[0].toLowerCase(), channels: f[2] || '', default: /\(default\)/.test(m[3]), title: null,
+          };
+          audio.push(cur);
+        } else if (cur) {
+          const t = line.match(/^\s+title\s*:\s*(.+)/);
+          if (t) cur.title = t[1].trim();
+        }
+      }
       const video = (err.match(/Stream #0:\d+[^\n]*Video: ([^\n]+)/) || [])[1] || '';
       res({ duration, audio, video });
     });
