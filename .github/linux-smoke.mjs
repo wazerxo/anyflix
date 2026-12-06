@@ -55,6 +55,8 @@ try {
   const titles = JSON.parse(await ev(`JSON.stringify(items.map(i => i.title).sort())`));
   check('scan found both movies', JSON.stringify(titles) === JSON.stringify(['Hevc Test', 'Multi Audio Test']), JSON.stringify(titles));
   await shot('1-home');
+  const frame = JSON.parse(await ev(`JSON.stringify({ overlay: !!(navigator.windowControlsOverlay && navigator.windowControlsOverlay.visible), pad: getComputedStyle(document.querySelector('nav')).paddingRight })`));
+  check('uses the desktop title bar', !frame.overlay && frame.pad !== '150px', JSON.stringify(frame));
 
   const state = () => ev(`JSON.stringify({ mode: P.mode, audio: P.audio, w: video.videoWidth, t: Math.round(pos()), err: video.error && video.error.code, tracks: P.tracks && P.tracks.length })`);
   await ev(`play(items.find(i => i.title === 'Multi Audio Test').id)`);

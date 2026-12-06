@@ -55,7 +55,11 @@ function flushSaves() {
 }
 
 // First-run folder: E:\movies on Windows (where this started), the Videos folder elsewhere.
-const DEFAULT_FOLDER = process.platform === 'win32' ? 'E:\\movies' : app.getPath('videos');
+// getPath('videos') throws when the desktop has no Videos folder set up (no xdg-user-dirs), so fall back to ~/Videos.
+function videosFolder() {
+  try { return app.getPath('videos'); } catch { return path.join(app.getPath('home'), 'Videos'); }
+}
+const DEFAULT_FOLDER = process.platform === 'win32' ? 'E:\\movies' : videosFolder();
 let settings = load('settings.json', { apiKey: '', folders: [{ path: DEFAULT_FOLDER, type: 'auto' }] });
 let library = load('library.json', []);
 let meta = load('meta.json', {});
@@ -108,8 +112,9 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1400, height: 860, minWidth: 900, minHeight: 600,
     backgroundColor: '#0b0b0d',
-    titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#00000000', symbolColor: '#ffffff', height: 40 },
+    // Windows draws its own buttons over the page; Linux desktops place them differently (left side, tiling
+    // window managers), so there the window keeps the desktop's normal title bar.
+    ...(process.platform === 'win32' ? { titleBarStyle: 'hidden', titleBarOverlay: { color: '#00000000', symbolColor: '#ffffff', height: 40 } } : {}),
     autoHideMenuBar: true,
     title: 'AnyFlix',
     // Linux takes the taskbar/window icon from the window itself (Windows uses the .exe's icon).

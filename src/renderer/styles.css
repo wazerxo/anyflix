@@ -21,6 +21,7 @@ nav {
   -webkit-app-region: drag;
 }
 nav.solid { background: #0b0b0d; }
+.native-frame nav { padding-right: 4vw; } /* no window buttons over the page to leave room for */
 nav > *, nav a, nav input { -webkit-app-region: no-drag; }
 .logo { font-weight: 900; font-size: 28px; color: var(--accent); letter-spacing: 1px; user-select: none; -webkit-app-region: drag; }
 .links { display: flex; gap: 20px; }

@@ -8,7 +8,9 @@ const fmt = s => {
   return h ? `${h}:${String(m).padStart(2, '0')}:${x}` : `${m}:${x}`;
 };
 const hue = s => [...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % 360;
-const gradient = t => `linear-gradient(160deg,hsl(${hue(t)},45%,30%),hsl(${(hue(t) + 40) % 360},50%,10%))`;
+// Only Windows draws the window buttons over the page (see createWindow); elsewhere the desktop's title bar is used.
+if (!navigator.userAgent.includes('Windows')) document.documentElement.classList.add('native-frame');
+const gradient = t =>`linear-gradient(160deg,hsl(${hue(t)},45%,30%),hsl(${(hue(t) + 40) % 360},50%,10%))`;
 
 const ICON = {
   play: '<svg viewBox="0 0 24 24" width="24" height="24"><path d="M7 4.2v15.6L20 12z" fill="currentColor"/></svg>',
