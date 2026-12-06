@@ -301,13 +301,13 @@ function renderMyList() {
     else if (remote.query !== query) { h += '<div class="pagesub">Searching…</div>'; searchRemote(query); }
     else if (remote.error) h += `<div class="empty">${esc(remote.error)}</div>`;
     else if (!remote.results.length) h += `<div class="empty">No movies or shows found for “${esc(query)}”.</div>`;
-    else h += `<div class="pagesub">All movies & shows matching “${esc(query)}” — press <b>＋</b> to want to watch, <b>👁</b> if you've seen it</div>
+    else h += `<div class="pagesub">All movies & shows matching “${esc(query)}” — press <b>+</b> to want to watch, <b>👁</b> if you've seen it</div>
       <div class="grid">${remote.results.map(r => entryCard({ ...r, ...(state.mylist[r.key] || {}), posterUrl: r.posterUrl }, owned.get(r.key))).join('')}</div>`;
   } else {
     const list = listView === 'want' ? want : seen;
     h += list.length ? `<div class="grid">${list.map(e => entryCard(e, owned.get(e.key))).join('')}</div>`
       : `<div class="empty">${listView === 'want'
-        ? 'Nothing here yet. Use the search box above to find <b>any</b> movie or show — even ones you don\'t have — and press <b>＋</b> to save it.'
+        ? 'Nothing here yet. Use the search box above to find <b>any</b> movie or show — even ones you don\'t have — and press <b>+</b> to save it.'
         : 'Movies you finish in AnyFlix appear here automatically. You can also search for anything you\'ve watched elsewhere and mark it watched.'}</div>`;
   }
   app.innerHTML = h + '</div>';
@@ -419,7 +419,7 @@ async function openDetails(id) {
     if (openId !== id) return; // closed (or another title opened) while we were looking
     const pref = currentSubPref(it, subs);
     subHtml = `<div class="subpick">💬 Subtitles
-      <select id="dSub" data-item="${id}"><option value="Off">Off</option>${subs.map(s => `<option ${s.label === pref ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}<option value="__add">＋ Add subtitle file…</option></select>
+      <select id="dSub" data-item="${id}"><option value="Off">Off</option>${subs.map(s => `<option ${s.label === pref ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}<option value="__add">+ Add subtitle file…</option></select>
       ${subs.length ? '' : '<span style="color:#777">No subtitle files found next to this movie</span>'}</div>`;
   }
 
@@ -528,7 +528,7 @@ function openSettings(msg) {
       <div id="sFolders">${folders.map((f, i) => `<div class="folder"><div class="path" title="${esc(f.path)}">${esc(f.path)}</div>
         <select data-ftype="${i}">${[['auto', 'Auto'], ['movie', 'Movies'], ['series', 'Series'], ['anime', 'Anime']].map(([v, l]) => `<option value="${v}" ${f.type === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
         <button data-fdel="${i}" title="Remove">✕</button></div>`).join('') || '<div class="hint">No folders yet.</div>'}</div>
-      <button class="btn grey" id="sAdd" style="font-size:14px;padding:8px 16px">＋ Add folder</button>
+      <button class="btn grey" id="sAdd" style="font-size:14px;padding:8px 16px">+ Add folder</button>
       <div class="hint"><b>Auto</b> detects movies and episodes (S01E01) by itself and puts Japanese animation in Anime. Pick <b>Anime</b> for a folder of anime series so episodes like “Show - 05” are grouped.</div>
       <h3>Updates</h3>
       <div class="uprow"><span style="color:#ccc">AnyFlix version <b id="sVer">${esc(appVersion)}</b></span>
@@ -1066,7 +1066,7 @@ function subMenu() {
   return `${audio}<div class="col"><h4>Subtitles</h4>
       <div class="o ${P.subLabel === 'Off' ? 'on' : ''}" data-sub="Off">Off</div>
       ${P.subs.map(s => `<div class="o ${s.label === P.subLabel ? 'on' : ''}" data-sub="${esc(s.label)}">${esc(s.label)}</div>`).join('')}
-      <div class="o" data-subadd>＋ Load from file…</div></div>
+      <div class="o" data-subadd>+ Load from file…</div></div>
     <div class="col"><h4>Size</h4>${sizes.map(([l, v]) => `<div class="o ${v === cur ? 'on' : ''}" data-subsize="${v}">${l}</div>`).join('')}
       <h4 style="margin-top:10px">Style</h4>
       <div class="o ${!state.subBox ? 'on' : ''}" data-subbox="0">Outline</div>

@@ -18,7 +18,7 @@ const make = (dir, file, args) => { fs.mkdirSync(path.join(lib, dir), { recursiv
 const tones = [440, 880, 330].flatMap(f => ['-f', 'lavfi', '-i', `sine=frequency=${f}:sample_rate=48000`]);
 make('Multi Audio Test (2020)', 'Multi.Audio.Test.2020.1080p.mkv', ['-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=24', ...tones, '-t', '60',
   '-map', '0:v', '-map', '1:a', '-map', '2:a', '-map', '3:a', '-c:v', 'libx264', '-b:v', '4M', '-pix_fmt', 'yuv420p',
-  '-c:a:0', 'aac', '-c:a:1', 'aac', '-c:a:2', 'ac3', '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=fre', '-metadata:s:a:2', 'language=jpn']);
+  '-c:a:0', 'aac', '-c:a:1', 'aac', '-c:a:2', 'ac3', '-ac:a:2', '6', '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=fre', '-metadata:s:a:2', 'language=jpn']);
 make('Hevc Test (2021)', 'Hevc.Test.2021.2160p.x265.mkv', ['-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=24', '-f', 'lavfi', '-i', 'sine=frequency=500:sample_rate=48000',
   '-t', '40', '-c:v', 'libx265', '-preset', 'ultrafast', '-b:v', '6M', '-pix_fmt', 'yuv420p', '-c:a', 'aac']);
 
