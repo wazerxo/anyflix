@@ -750,8 +750,11 @@ async function play(itemId, episodeId) {
     P.duration = info.duration;
     P.tracks = info.audio;
     P.audio = preferredAudio(it, info.audio);
+    // Already converting (the video failed before the track list arrived): that stream has the
+    // first track, so restart it with the chosen one.
+    if (P.mode === 'transcode' && P.srcAudio !== P.audio) { spinner(true); setSource('transcode', pos()); }
     syncAudio();
-    if ($('#pMenu').classList.contains('open') && $('#pMenu').dataset.kind === 'subs') $('#pMenu').innerHTML = subMenu();
+    refreshMenu();
   });
 
   // Started before any await, so closing the player while subtitles load can't leave it running.
@@ -851,7 +854,8 @@ function setSource(mode, at) {
     }, { once: true });
   } else {
     P.offset = Math.max(0, at);
-    video.src = `media://transcode/${P.videoId}?start=${P.offset.toFixed(2)}&audio=${P.audio || 0}`;
+    P.srcAudio = P.audio || 0;
+    video.src = `media://transcode/${P.videoId}?start=${P.offset.toFixed(2)}&audio=${P.srcAudio}`;
   }
   video.play().catch(() => {});
 }
@@ -1104,6 +1108,11 @@ function setAspect(a) {
   showMsg('Picture: ' + ASPECTS.find(x => x[0] === a)[1], 1500);
 }
 function renderMenu(kind) { return kind === 'subs' ? subMenu() : kind === 'aspect' ? aspectMenu() : epMenu(); }
+// Redraw an open menu after a change made elsewhere (keyboard shortcut, track list arriving).
+function refreshMenu() {
+  const m = $('#pMenu');
+  if (m.classList.contains('open') && m.dataset.kind !== 'eps') m.innerHTML = renderMenu(m.dataset.kind);
+}
 function toggleMenu(kind) {
   const m = $('#pMenu');
   if (m.classList.contains('open') && m.dataset.kind === kind) { m.classList.remove('open'); return; }
@@ -1169,8 +1178,10 @@ $('#pNext').onclick = () => { const n = nextEpisode(); if (n) { saveProgress(); 
 $('#pFull').onclick = toggleFullscreen;
 $('#pBack').onclick = closePlayer;
 $('#nextUp').onclick = () => { const n = nextEpisode(); clearInterval(P.nextTimer); if (n) play(P.item.id, n.id); };
-video.addEventListener('click', () => { if ($('#pMenu').classList.contains('open')) $('#pMenu').classList.remove('open'); else togglePlay(); });
-video.addEventListener('dblclick', toggleFullscreen);
+// Clicks on the picture or on the black bars around it (4:3 / 21:9 make the video smaller than the player).
+const onPicture = e => e.target === video || e.target === $('#player') || e.target === $('#subs');
+$('#player').addEventListener('click', e => { if (!onPicture(e)) return; if ($('#pMenu').classList.contains('open')) $('#pMenu').classList.remove('open'); else togglePlay(); });
+$('#player').addEventListener('dblclick', e => { if (onPicture(e)) toggleFullscreen(); });
 $('#player').addEventListener('mousemove', wake);
 
 document.addEventListener('keydown', e => {
@@ -1194,10 +1205,10 @@ document.addEventListener('keydown', e => {
   else if (k === 's') {
     const labels = ['Off', ...P.subs.map(s => s.label)];
     const next = labels[(labels.indexOf(P.subLabel) + 1) % labels.length];
-    selectSub(next); showMsg('Subtitles: ' + next, 1500);
+    selectSub(next).then(refreshMenu); showMsg('Subtitles: ' + next, 1500);
   }
-  else if (k === 'a' && P.tracks?.length > 1) selectAudio((P.audio + 1) % P.tracks.length);
-  else if (k === 'z') { const i = ASPECTS.findIndex(x => x[0] === (state.aspect || 'original')); setAspect(ASPECTS[(i + 1) % ASPECTS.length][0]); }
+  else if (k === 'a' && P.tracks?.length > 1) { selectAudio((P.audio + 1) % P.tracks.length); refreshMenu(); }
+  else if (k === 'z') { const i = ASPECTS.findIndex(x => x[0] === (state.aspect || 'original')); setAspect(ASPECTS[(i + 1) % ASPECTS.length][0]); refreshMenu(); }
   else if (k === 'n') $('#pNext').click();
   else if (k === 'escape') { if ($('#pMenu').classList.contains('open')) $('#pMenu').classList.remove('open'); else if (isFull) window.api.setFullscreen(false); else closePlayer(); }
   else return;

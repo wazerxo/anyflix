@@ -228,6 +228,8 @@ function probe(file) {
             codec: f[0].split(/[\s(]/)[0].toLowerCase(), channels: f[2] || '', default: /\(default\)/.test(m[3]), title: null,
           };
           audio.push(cur);
+        } else if (/^\S|^\s*(?:Chapters?\b|Chapter #|Input #|Output #|Program\b)/.test(line)) {
+          cur = null; // left the stream's block: a chapter's "title" isn't the track's name
         } else if (cur) {
           const t = line.match(/^\s+title\s*:\s*(.+)/);
           if (t) cur.title = t[1].trim();
